@@ -29,6 +29,11 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
   2. Danach `Get-Command mvn` und `Test-Path "$env:JAVA_HOME\bin\javac.exe"` pruefen; `JAVA_HOME` muss ein JDK 17+ sein, ein JRE reicht nicht.
   3. Fehlt etwas: Benutzer nach Maven-Home und JDK-Home fragen (nicht raten, Platte nicht durchsuchen), dann die Datei aus Schritt 1 mit `$env:JAVA_HOME=...` und `$env:Path=...` anlegen und Schritt 2 wiederholen. Keine Pfade in AGENTS.md oder Projektdateien eintragen.
 
+## Git
+- Git-Repo liegt in `security/` (Branch `main`, `origin` = `https://github.com/oopexpert/oopsecurity.git`); Git-Befehle nur dort ausfuehren.
+- Keine globale Git-Identitaet konfiguriert: vor dem ersten Commit Benutzer nach Name/E-Mail fragen und nur lokal setzen (`git config user.name`/`user.email` ohne `--global`).
+- Keine Commits, Pushes oder Loeschungen ohne ausdrueckliche Anweisung.
+
 ## Architektur (Ports and Adapters)
 Abhaengigkeiten zeigen nur nach innen: `adapters`/`bootstrap` -> `application` -> `ports` -> `domain`.
 - `domain.model` - Entitaeten (`User`, `Group`, `Role`, `Right`, `Permission`, `SecuredObject`, `LoginSession`, `SecuritySystem`), `SecurityAction`, `SecurityRights`, `SecurityDefaults`, `AuditEvent`, typisierte IDs in `ids`, Exceptions in `exception` (Basis: `SecurityDomainException`).
@@ -77,4 +82,3 @@ Regeln:
 
 ## Nicht anfassen
 - `target/` (Build-Ausgabe), `.classpath`, `.project`, `.settings/` (Eclipse), sofern nicht ausdruecklich verlangt.
-- `../security_old` (bare Legacy-Repo, nur lesend).
