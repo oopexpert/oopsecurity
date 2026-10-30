@@ -1,6 +1,7 @@
 package de.oopexpert.security.domain.model;
 
 import de.oopexpert.security.domain.model.ids.SubjectId;
+import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 
 import java.util.Objects;
 
@@ -11,7 +12,7 @@ public abstract class AbstractUser {
 
     protected AbstractUser(long id, String name) {
         if (id <= 0) {
-            throw new IllegalArgumentException("id must be positive");
+            throw new DomainInvariantException("Die Benutzer- oder Gruppen-ID muss positiv sein.");
         }
         this.id = id;
         rename(name);
@@ -26,12 +27,13 @@ public abstract class AbstractUser {
     }
 
     public final void rename(String name) {
-        if (name == null || name.isBlank()) {
-            throw new IllegalArgumentException("name must not be blank");
+        Objects.requireNonNull(name, "name must not be null");
+        if (name.isBlank()) {
+            throw new DomainInvariantException("Der Benutzer- oder Gruppenname darf nicht leer sein.");
         }
         String normalized = name.trim();
         if (normalized.length() > 30) {
-            throw new IllegalArgumentException("name must not exceed 30 characters");
+            throw new DomainInvariantException("Der Benutzer- oder Gruppenname darf höchstens 30 Zeichen enthalten.");
         }
         this.name = normalized;
     }

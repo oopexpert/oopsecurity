@@ -10,11 +10,14 @@ import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.Role;
 import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.SecurityAction;
+import de.oopexpert.security.domain.model.SecuritySystem;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 import de.oopexpert.security.domain.model.exception.LoginException;
 import de.oopexpert.security.domain.model.exception.NotFoundException;
 import de.oopexpert.security.domain.model.exception.SecurityDomainException;
+import de.oopexpert.security.domain.model.exception.SecuredObjectAlreadyRegisteredException;
+import de.oopexpert.security.domain.model.exception.SystemObjectProtectedException;
 import de.oopexpert.security.domain.model.exception.UserAlreadyExistsException;
 import de.oopexpert.security.domain.model.exception.ValidationException;
 import de.oopexpert.security.domain.model.ids.AuthorityId;
@@ -38,10 +41,18 @@ import de.oopexpert.security.ports.inbound.command.CreateGroupCommand;
 import de.oopexpert.security.ports.inbound.command.CreateRightCommand;
 import de.oopexpert.security.ports.inbound.command.CreateRoleCommand;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteGroupCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRightCommand;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.command.LoginCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveMemberCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveRightFromRoleCommand;
+import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
+import de.oopexpert.security.ports.inbound.command.RenameGroupCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRightCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRoleCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
+import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
@@ -57,6 +68,7 @@ import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.SecuredObjectResolverPort;
 import de.oopexpert.security.ports.outbound.SessionPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
+import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -93,6 +105,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
     private final SecurityAccessPolicy accessPolicy;
     private final AuditPort audit;
     private final ClockPort clock;
+    private final UnitOfWorkPort unitOfWork;
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private volatile String dummyPasswordHash;
@@ -113,7 +126,8 @@ public final class SecurityApplicationService implements SecurityUseCase {
             AccessGuard guard,
             SecurityAccessPolicy accessPolicy,
             AuditPort audit,
-            ClockPort clock) {
+            ClockPort clock,
+            UnitOfWorkPort unitOfWork) {
         this.userRepository = Objects.requireNonNull(userRepository);
         this.rightRepository = Objects.requireNonNull(rightRepository);
         this.permissionRepository = Objects.requireNonNull(permissionRepository);
@@ -130,6 +144,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
         this.accessPolicy = Objects.requireNonNull(accessPolicy);
         this.audit = Objects.requireNonNull(audit);
         this.clock = Objects.requireNonNull(clock);
+        this.unitOfWork = Objects.requireNonNull(unitOfWork);
     }
 
     // ---- Benutzer ----
@@ -268,8 +283,79 @@ public final class SecurityApplicationService implements SecurityUseCase {
             });
 
             Group group = new Group(idGenerator.nextGroupId().value(), name);
-            userRepository.save(group);
+            securedObjectResolver.register(group);
+            try {
+                userRepository.save(group);
+            } catch (RuntimeException e) {
+                securedObjectResolver.unregister(group.securedObjectId());
+                throw e;
+            }
             return ViewMapper.toView(group);
+        });
+    }
+
+    @Override
+    public GroupView renameGroup(RenameGroupCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        return write(() -> {
+            guard.require(SecurityAction.GROUP_UPDATE, rootTarget);
+            Group group = requireGroup(command.groupId());
+            userValidation.validateGroupName(command.name());
+            String name = command.name().trim();
+            userRepository.findGroupByName(name).ifPresent(existing -> {
+                if (!existing.equals(group)) {
+                    throw new DomainInvariantException("Eine Gruppe mit dem Namen '" + name + "' existiert schon.");
+                }
+            });
+            String previousName = group.getName();
+            if (previousName.equals(name)) {
+                return ViewMapper.toView(group);
+            }
+            group.rename(name);
+            try {
+                userRepository.save(group);
+            } catch (RuntimeException e) {
+                group.rename(previousName);
+                throw e;
+            }
+            return ViewMapper.toView(group);
+        });
+    }
+
+    @Override
+    public void deleteGroup(DeleteGroupCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        writeAction(() -> {
+            guard.require(SecurityAction.GROUP_DELETE, rootTarget);
+            Group group = requireGroup(command.groupId());
+            List<Group> remainingGroups = userRepository.findAllGroups().stream()
+                    .filter(candidate -> !candidate.equals(group))
+                    .toList();
+            administrationPolicy.assertAdministratorRemains(
+                    rootTarget,
+                    userRepository.findAllUsers(),
+                    remainingGroups,
+                    permissionRepository.findAll());
+
+            SecuredObjectId securedObjectId = group.securedObjectId();
+            group.markDeleted();
+            userRepository.save(group);
+
+            List<Permission> targetPermissions = permissionRepository.findAll().stream()
+                    .filter(permission -> permission.getTarget().equals(securedObjectId))
+                    .toList();
+            List<Permission> remainingPermissions = permissionRepository.findAll().stream()
+                    .filter(permission -> !permission.getTarget().equals(securedObjectId))
+                    .toList();
+            administrationPolicy.assertAdministratorRemains(
+                    rootTarget,
+                    userRepository.findAllUsers(),
+                    remainingGroups,
+                    remainingPermissions);
+            securedObjectResolver.unregister(securedObjectId);
+            for (Permission permission : targetPermissions) {
+                permissionRepository.delete(permission);
+            }
         });
     }
 
@@ -277,14 +363,15 @@ public final class SecurityApplicationService implements SecurityUseCase {
     public Optional<GroupView> getGroup(GroupId groupId) {
         Objects.requireNonNull(groupId, "groupId must not be null");
         return read(() -> {
-            User principal = guard.principal();
+            guard.principal();
             Optional<Group> group = userRepository.findGroupById(groupId);
             if (group.isEmpty()) {
                 return Optional.<GroupView>empty();
             }
-            if (guard.isPermitted(SecurityAction.GROUP_READ, rootTarget)
+            if (guard.isPermittedOrAdministrator(
+                            SecurityAction.GROUP_READ, group.get().securedObjectId(), rootTarget)
                     || subjectHierarchyResolver
-                            .effectiveSubjects(principal, userRepository.findAllGroups())
+                            .effectiveSubjects(guard.principal(), userRepository.findAllGroups())
                             .contains(group.get())) {
                 return Optional.of(ViewMapper.toView(group.get()));
             }
@@ -297,13 +384,12 @@ public final class SecurityApplicationService implements SecurityUseCase {
         return read(() -> {
             User principal = guard.principal();
             List<Group> allGroups = userRepository.findAllGroups();
-            boolean all = guard.isPermitted(SecurityAction.GROUP_READ, rootTarget);
-            Set<AbstractUser> own = all
-                    ? Set.of()
-                    : subjectHierarchyResolver.effectiveSubjects(principal, allGroups);
+            Set<AbstractUser> own = subjectHierarchyResolver.effectiveSubjects(principal, allGroups);
             List<GroupView> result = new ArrayList<>();
             for (Group group : allGroups) {
-                if (all || own.contains(group)) {
+                if (own.contains(group)
+                        || guard.isPermittedOrAdministrator(
+                                SecurityAction.GROUP_READ, group.securedObjectId(), rootTarget)) {
                     result.add(ViewMapper.toView(group));
                 }
             }
@@ -315,8 +401,10 @@ public final class SecurityApplicationService implements SecurityUseCase {
     public void addMember(AddMemberCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         writeAction(() -> {
-            guard.require(SecurityAction.GROUP_MEMBER_ADD, rootTarget);
+            guard.authenticateFor(SecurityAction.GROUP_MEMBER_ADD, rootTarget);
             Group group = requireGroup(command.groupId());
+            guard.requireOrAdministrator(
+                    SecurityAction.GROUP_MEMBER_ADD, group.securedObjectId(), rootTarget);
             AbstractUser member = requireSubject(command.memberId());
 
             accessPolicy.assertNoEscalationForMembership(
@@ -339,8 +427,10 @@ public final class SecurityApplicationService implements SecurityUseCase {
     public void removeMember(RemoveMemberCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         writeAction(() -> {
-            guard.require(SecurityAction.GROUP_MEMBER_REMOVE, rootTarget);
+            guard.authenticateFor(SecurityAction.GROUP_MEMBER_REMOVE, rootTarget);
             Group group = requireGroup(command.groupId());
+            guard.requireOrAdministrator(
+                    SecurityAction.GROUP_MEMBER_REMOVE, group.securedObjectId(), rootTarget);
             AbstractUser member = requireSubject(command.memberId());
 
             accessPolicy.assertNoEscalationForMembership(
@@ -381,6 +471,69 @@ public final class SecurityApplicationService implements SecurityUseCase {
             Right right = new Right(idGenerator.nextRightId().value(), name);
             rightRepository.save(right);
             return ViewMapper.toView(right);
+        });
+    }
+
+    @Override
+    public RightView renameRight(RenameRightCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        return write(() -> {
+            guard.require(SecurityAction.RIGHT_UPDATE, rootTarget);
+            Right right = requireRight(command.rightId());
+            accessPolicy.assertRightModifiable(right);
+            userValidation.validateRightName(command.name());
+            String name = command.name().trim();
+            rightRepository.findRightByName(name).ifPresent(existing -> {
+                if (!existing.equals(right)) {
+                    throw new DomainInvariantException("Ein Recht mit dem Namen '" + name + "' existiert schon.");
+                }
+            });
+            String previousName = right.getName();
+            if (previousName.equals(name)) {
+                return ViewMapper.toView(right);
+            }
+            right.rename(name);
+            try {
+                rightRepository.save(right);
+            } catch (RuntimeException e) {
+                right.rename(previousName);
+                throw e;
+            }
+            return ViewMapper.toView(right);
+        });
+    }
+
+    @Override
+    public void deleteRight(DeleteRightCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        writeAction(() -> {
+            guard.require(SecurityAction.RIGHT_DELETE, rootTarget);
+            Right right = requireRight(command.rightId());
+            accessPolicy.assertRightModifiable(right);
+            List<Permission> allPermissions = permissionRepository.findAll();
+            Set<AbstractRight> affectedAuthorities = new LinkedHashSet<>();
+            affectedAuthorities.add(right);
+            for (Role role : rightRepository.findAllRoles()) {
+                if (authorizationPolicy.effectiveRights(role).contains(right)) {
+                    affectedAuthorities.add(role);
+                }
+            }
+            List<Permission> resultingPermissions = allPermissions.stream()
+                    .filter(permission -> !affectedAuthorities.contains(permission.getAuthority()))
+                    .toList();
+            administrationPolicy.assertAdministratorRemains(
+                    rootTarget,
+                    userRepository.findAllUsers(),
+                    userRepository.findAllGroups(),
+                    resultingPermissions);
+
+            right.markDeleted();
+            try {
+                rightRepository.save(right);
+            } catch (RuntimeException e) {
+                right.restoreActive();
+                throw e;
+            }
         });
     }
 
@@ -429,6 +582,69 @@ public final class SecurityApplicationService implements SecurityUseCase {
     }
 
     @Override
+    public RoleView renameRole(RenameRoleCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        return write(() -> {
+            guard.require(SecurityAction.ROLE_UPDATE, rootTarget);
+            Role role = requireRole(command.roleId());
+            userValidation.validateRoleName(command.name());
+            String name = command.name().trim();
+            accessPolicy.assertRoleRenamable(role, name);
+            rightRepository.findRoleByName(name).ifPresent(existing -> {
+                if (!existing.equals(role)) {
+                    throw new DomainInvariantException("Eine Rolle mit dem Namen '" + name + "' existiert schon.");
+                }
+            });
+            String previousName = role.getName();
+            if (previousName.equals(name)) {
+                return ViewMapper.toView(role);
+            }
+            role.rename(name);
+            try {
+                rightRepository.save(role);
+            } catch (RuntimeException e) {
+                role.rename(previousName);
+                throw e;
+            }
+            return ViewMapper.toView(role);
+        });
+    }
+
+    @Override
+    public void deleteRole(DeleteRoleCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        writeAction(() -> {
+            guard.require(SecurityAction.ROLE_DELETE, rootTarget);
+            Role role = requireRole(command.roleId());
+            accessPolicy.assertRoleDeletable(role);
+            List<Permission> allPermissions = permissionRepository.findAll();
+            Set<AbstractRight> affectedAuthorities = new LinkedHashSet<>();
+            affectedAuthorities.add(role);
+            for (Role candidate : rightRepository.findAllRoles()) {
+                if (authorizationPolicy.effectiveRights(candidate).contains(role)) {
+                    affectedAuthorities.add(candidate);
+                }
+            }
+            List<Permission> resultingPermissions = allPermissions.stream()
+                    .filter(permission -> !affectedAuthorities.contains(permission.getAuthority()))
+                    .toList();
+            administrationPolicy.assertAdministratorRemains(
+                    rootTarget,
+                    userRepository.findAllUsers(),
+                    userRepository.findAllGroups(),
+                    resultingPermissions);
+
+            role.markDeleted();
+            try {
+                rightRepository.save(role);
+            } catch (RuntimeException e) {
+                role.restoreActive();
+                throw e;
+            }
+        });
+    }
+
+    @Override
     public Optional<RoleView> getRole(RoleId roleId) {
         Objects.requireNonNull(roleId, "roleId must not be null");
         return read(() -> {
@@ -436,7 +652,9 @@ public final class SecurityApplicationService implements SecurityUseCase {
             if (!guard.isPermitted(SecurityAction.AUTHORITY_READ, rootTarget)) {
                 return Optional.<RoleView>empty();
             }
-            return rightRepository.findRoleById(roleId).map(ViewMapper::toView);
+            List<Role> activeRoles = rightRepository.findAllRoles();
+            return rightRepository.findRoleById(roleId)
+                    .map(role -> activeRoleView(role, activeRoles));
         });
     }
 
@@ -446,8 +664,9 @@ public final class SecurityApplicationService implements SecurityUseCase {
             List<RoleView> result = new ArrayList<>();
             guard.principal();
             if (guard.isPermitted(SecurityAction.AUTHORITY_READ, rootTarget)) {
-                for (Role role : rightRepository.findAllRoles()) {
-                    result.add(ViewMapper.toView(role));
+                List<Role> activeRoles = rightRepository.findAllRoles();
+                for (Role role : activeRoles) {
+                    result.add(activeRoleView(role, activeRoles));
                 }
             }
             return result;
@@ -510,6 +729,55 @@ public final class SecurityApplicationService implements SecurityUseCase {
                 throw e;
             }
             rightRepository.save(role);
+        });
+    }
+
+    @Override
+    public void registerSecuredObject(RegisterSecuredObjectCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        writeAction(() -> {
+            guard.require(SecurityAction.SECURED_OBJECT_REGISTER, rootTarget);
+            SecuredObject securedObject = Objects.requireNonNull(
+                    command.securedObject(), "securedObject must not be null");
+            SecuredObjectId securedObjectId = SecuredObjectId.of(securedObject);
+            if (securedObjectResolver.resolve(securedObjectId).isPresent()) {
+                throw new SecuredObjectAlreadyRegisteredException(securedObjectId);
+            }
+            securedObjectResolver.register(securedObject);
+            auditMutation(SecurityAction.SECURED_OBJECT_REGISTER, securedObjectId);
+        });
+    }
+
+    @Override
+    public void unregisterSecuredObject(UnregisterSecuredObjectCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        writeAction(() -> {
+            guard.require(SecurityAction.SECURED_OBJECT_UNREGISTER, rootTarget);
+            SecuredObjectId securedObjectId = Objects.requireNonNull(
+                    command.securedObjectId(), "securedObjectId must not be null");
+            SecuredObject securedObject = securedObjectResolver.resolve(securedObjectId)
+                    .orElseThrow(() -> new NotFoundException("SecuredObject", securedObjectId));
+            if (securedObject instanceof SecuritySystem || securedObject instanceof Group) {
+                throw new SystemObjectProtectedException(securedObject.toString());
+            }
+
+            List<Permission> allPermissions = permissionRepository.findAll();
+            List<Permission> remainingPermissions = allPermissions.stream()
+                    .filter(permission -> !permission.getTarget().equals(securedObjectId))
+                    .toList();
+            administrationPolicy.assertAdministratorRemains(
+                    rootTarget,
+                    userRepository.findAllUsers(),
+                    userRepository.findAllGroups(),
+                    remainingPermissions);
+
+            for (Permission permission : allPermissions) {
+                if (permission.getTarget().equals(securedObjectId)) {
+                    permissionRepository.delete(permission);
+                }
+            }
+            securedObjectResolver.unregister(securedObjectId);
+            auditMutation(SecurityAction.SECURED_OBJECT_UNREGISTER, securedObjectId);
         });
     }
 
@@ -578,7 +846,9 @@ public final class SecurityApplicationService implements SecurityUseCase {
             requireReadAccessTo(subjectId);
             AbstractUser subject = requireSubject(subjectId);
             AbstractRight authority = requireAuthority(authorityId);
-            return permissionRepository.findByTriple(subject, authority, target).map(ViewMapper::toView);
+            return permissionRepository.findByTriple(subject, authority, target)
+                    .filter(permission -> !permission.getAuthority().isDeleted())
+                    .map(ViewMapper::toView);
         });
     }
 
@@ -589,7 +859,9 @@ public final class SecurityApplicationService implements SecurityUseCase {
             AbstractUser subject = requireSubject(subjectId);
             List<PermissionView> result = new ArrayList<>();
             for (Permission permission : permissionRepository.findBySubject(subject)) {
-                result.add(ViewMapper.toView(permission));
+                if (!permission.getAuthority().isDeleted()) {
+                    result.add(ViewMapper.toView(permission));
+                }
             }
             return result;
         });
@@ -604,7 +876,8 @@ public final class SecurityApplicationService implements SecurityUseCase {
             Set<AbstractUser> effectiveSubjects = subjectHierarchyResolver.effectiveSubjects(subject, allGroups);
             List<PermissionView> result = new ArrayList<>();
             for (Permission permission : permissionRepository.findAll()) {
-                if (effectiveSubjects.contains(permission.getSubject())) {
+                if (effectiveSubjects.contains(permission.getSubject())
+                        && !permission.getAuthority().isDeleted()) {
                     result.add(ViewMapper.toView(permission));
                 }
             }
@@ -757,6 +1030,15 @@ public final class SecurityApplicationService implements SecurityUseCase {
         audit.record(new AuditEvent(clock.currentTimeMillis(), principal, action, null, outcome));
     }
 
+    private void auditMutation(SecurityAction action, SecuredObjectId target) {
+        audit.record(new AuditEvent(
+                clock.currentTimeMillis(),
+                guard.principal().getName(),
+                action.name(),
+                target.typeId() + "#" + target.id(),
+                AuditEvent.Outcome.SUCCESS));
+    }
+
     private void assertAdministratorRemains() {
         administrationPolicy.assertAdministratorRemains(
                 rootTarget,
@@ -793,7 +1075,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
     private <T> T write(Supplier<T> action) {
         lock.writeLock().lock();
         try {
-            return action.get();
+            return unitOfWork.execute(action);
         } finally {
             lock.writeLock().unlock();
         }
@@ -834,6 +1116,27 @@ public final class SecurityApplicationService implements SecurityUseCase {
         Objects.requireNonNull(roleId, "roleId must not be null");
         return rightRepository.findRoleById(roleId)
                 .orElseThrow(() -> new NotFoundException("Role", roleId));
+    }
+
+    private Right requireRight(RightId rightId) {
+        Objects.requireNonNull(rightId, "rightId must not be null");
+        return rightRepository.findRightById(rightId)
+                .orElseThrow(() -> new NotFoundException("Right", rightId));
+    }
+
+    private RoleView activeRoleView(Role role, List<Role> activeRoles) {
+        RoleView view = ViewMapper.toView(role);
+        Set<AuthorityId> activeContained = new LinkedHashSet<>();
+        for (AbstractRight right : role.getContainedRights()) {
+            if (right.isDeleted()) {
+                continue;
+            }
+            if (right instanceof Role containedRole && !activeRoles.contains(containedRole)) {
+                continue;
+            }
+            activeContained.add(right.getAuthorityId());
+        }
+        return new RoleView(view.id(), view.name(), activeContained);
     }
 
     private Permission requirePermission(PermissionId permissionId) {

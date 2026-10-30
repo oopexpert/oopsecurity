@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import de.oopexpert.security.domain.model.LoginSession;
 import de.oopexpert.security.domain.model.SecuritySystem;
+import de.oopexpert.security.domain.model.exception.SecuredObjectAlreadyRegisteredException;
 import de.oopexpert.security.domain.model.ids.GroupId;
 import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.RightId;
@@ -92,11 +93,34 @@ class InMemorySupportAdaptersTest {
     }
 
     @Test
+    void registryRejectsDuplicateObjectIdWithoutReplacingOriginal() {
+        InMemorySecuredObjectRegistry registry = new InMemorySecuredObjectRegistry();
+        SecuritySystem original = new SecuritySystem(3);
+        SecuritySystem duplicate = new SecuritySystem(3);
+        registry.register(original);
+
+        assertThrows(SecuredObjectAlreadyRegisteredException.class, () -> registry.register(duplicate));
+        assertEquals(Optional.of(original), registry.resolve(original.securedObjectId()));
+    }
+
+    @Test
+    void registryUnregistersObject() {
+        InMemorySecuredObjectRegistry registry = new InMemorySecuredObjectRegistry();
+        SecuritySystem system = new SecuritySystem(3);
+        registry.register(system);
+
+        registry.unregister(system.securedObjectId());
+
+        assertTrue(registry.resolve(system.securedObjectId()).isEmpty());
+    }
+
+    @Test
     void registryRejectsNullArguments() {
         InMemorySecuredObjectRegistry registry = new InMemorySecuredObjectRegistry();
 
         assertThrows(NullPointerException.class, () -> registry.register(null));
         assertThrows(NullPointerException.class, () -> registry.resolve(null));
+        assertThrows(NullPointerException.class, () -> registry.unregister(null));
     }
 
     @Test

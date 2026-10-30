@@ -18,6 +18,9 @@ public final class RightHierarchyResolver {
     }
 
     private void collect(AbstractRight right, Set<AbstractRight> result) {
+        if (right.isDeleted()) {
+            return;
+        }
         if (!result.add(right)) {
             return;
         }

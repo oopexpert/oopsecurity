@@ -3,6 +3,7 @@ package de.oopexpert.security.adapters.outbound.system;
 import de.oopexpert.security.domain.model.AuditEvent;
 import de.oopexpert.security.ports.outbound.AuditPort;
 
+import java.io.PrintStream;
 import java.util.Objects;
 
 public final class SystemLoggerAudit implements AuditPort {
@@ -10,6 +11,7 @@ public final class SystemLoggerAudit implements AuditPort {
     private static final String LOGGER_NAME = "de.oopexpert.security.audit";
 
     private final System.Logger logger;
+    private final PrintStream jsonOutput;
 
     public SystemLoggerAudit() {
         this(System.getLogger(LOGGER_NAME));
@@ -17,11 +19,29 @@ public final class SystemLoggerAudit implements AuditPort {
 
     public SystemLoggerAudit(System.Logger logger) {
         this.logger = Objects.requireNonNull(logger);
+        this.jsonOutput = null;
+    }
+
+    private SystemLoggerAudit(PrintStream jsonOutput, boolean json) {
+        this.logger = null;
+        this.jsonOutput = Objects.requireNonNull(jsonOutput);
+    }
+
+    public static SystemLoggerAudit json(PrintStream output) {
+        return new SystemLoggerAudit(output, true);
     }
 
     @Override
     public void record(AuditEvent event) {
         Objects.requireNonNull(event, "event must not be null");
+        if (jsonOutput != null) {
+            jsonOutput.println("{\"type\":\"audit\",\"timestamp\":" + event.timestamp()
+                    + ",\"principal\":" + jsonString(clean(event.principal()))
+                    + ",\"action\":" + jsonString(event.action())
+                    + ",\"target\":" + jsonString(clean(event.target()))
+                    + ",\"outcome\":" + jsonString(event.outcome().name()) + "}");
+            return;
+        }
         System.Logger.Level level = switch (event.outcome()) {
             case ALLOWED, SUCCESS -> System.Logger.Level.INFO;
             case DENIED, FAILURE -> System.Logger.Level.WARNING;
@@ -39,5 +59,29 @@ public final class SystemLoggerAudit implements AuditPort {
             return "-";
         }
         return value.replaceAll("\\p{Cntrl}", "_");
+    }
+
+    private static String jsonString(String value) {
+        StringBuilder json = new StringBuilder("\"");
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            switch (character) {
+                case '"' -> json.append("\\\"");
+                case '\\' -> json.append("\\\\");
+                case '\b' -> json.append("\\b");
+                case '\f' -> json.append("\\f");
+                case '\n' -> json.append("\\n");
+                case '\r' -> json.append("\\r");
+                case '\t' -> json.append("\\t");
+                default -> {
+                    if (character < 0x20) {
+                        json.append(String.format("\\u%04x", (int) character));
+                    } else {
+                        json.append(character);
+                    }
+                }
+            }
+        }
+        return json.append('"').toString();
     }
 }

@@ -1,6 +1,7 @@
 package de.oopexpert.security.domain.model;
 
 import de.oopexpert.security.domain.model.ids.AuthorityId;
+import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 
 import java.util.Objects;
 
@@ -8,10 +9,11 @@ public abstract class AbstractRight {
 
     private final long id;
     private String name;
+    private boolean deleted;
 
     protected AbstractRight(long id, String name) {
         if (id <= 0) {
-            throw new IllegalArgumentException("id must be positive");
+            throw new DomainInvariantException("Die Recht- oder Rollen-ID muss positiv sein.");
         }
         this.id = id;
         rename(name);
@@ -25,13 +27,31 @@ public abstract class AbstractRight {
         return name;
     }
 
+    public final boolean isDeleted() {
+        return deleted;
+    }
+
+    public final void markDeleted() {
+        deleted = true;
+    }
+
+    public final void restoreActive() {
+        deleted = false;
+    }
+
+    public final void restoreState(String name, boolean deleted) {
+        rename(name);
+        this.deleted = deleted;
+    }
+
     public final void rename(String name) {
-        if (name == null || name.isBlank()) {
-            throw new IllegalArgumentException("name must not be blank");
+        Objects.requireNonNull(name, "name must not be null");
+        if (name.isBlank()) {
+            throw new DomainInvariantException("Der Recht- oder Rollenname darf nicht leer sein.");
         }
         String normalized = name.trim();
         if (normalized.length() > 100) {
-            throw new IllegalArgumentException("name must not exceed 100 characters");
+            throw new DomainInvariantException("Der Recht- oder Rollenname darf höchstens 100 Zeichen enthalten.");
         }
         this.name = normalized;
     }

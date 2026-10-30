@@ -83,6 +83,40 @@ class InMemoryRightRepositoryTest {
     }
 
     @Test
+    void softDeletedRightIsHiddenFromQueriesAndItsNameCanBeReused() {
+        InMemoryRightRepository repository = newRepository();
+        Right deleted = right(1, "READ");
+        deleted.markDeleted();
+        repository.save(deleted);
+
+        assertTrue(repository.findRightById(new RightId(1)).isEmpty());
+        assertTrue(repository.findById(AuthorityId.of(new RightId(1))).isEmpty());
+        assertTrue(repository.findRightByName("READ").isEmpty());
+        assertTrue(repository.findAllRights().isEmpty());
+
+        Right replacement = right(2, "READ");
+        repository.save(replacement);
+        assertEquals(Optional.of(replacement), repository.findRightByName("READ"));
+    }
+
+    @Test
+    void softDeletedRoleIsHiddenFromQueriesAndItsNameCanBeReused() {
+        InMemoryRightRepository repository = newRepository();
+        Role deleted = role(1, "Reader");
+        deleted.markDeleted();
+        repository.save(deleted);
+
+        assertTrue(repository.findRoleById(new RoleId(1)).isEmpty());
+        assertTrue(repository.findById(AuthorityId.of(new RoleId(1))).isEmpty());
+        assertTrue(repository.findRoleByName("Reader").isEmpty());
+        assertTrue(repository.findAllRoles().isEmpty());
+
+        Role replacement = role(2, "Reader");
+        repository.save(replacement);
+        assertEquals(Optional.of(replacement), repository.findRoleByName("Reader"));
+    }
+
+    @Test
     void findByNameReturnsEmptyForNull() {
         InMemoryRightRepository repository = newRepository();
 

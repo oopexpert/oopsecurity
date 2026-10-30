@@ -43,10 +43,18 @@ import de.oopexpert.security.ports.inbound.command.AddRightToRoleCommand;
 import de.oopexpert.security.ports.inbound.command.CreateGroupCommand;
 import de.oopexpert.security.ports.inbound.command.CreateRightCommand;
 import de.oopexpert.security.ports.inbound.command.CreateRoleCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRightCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRoleCommand;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteGroupCommand;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveMemberCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveRightFromRoleCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRightCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
+import de.oopexpert.security.ports.inbound.command.RenameGroupCommand;
+import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
+import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.UserView;
@@ -117,25 +125,55 @@ class SecurityApplicationServiceAccessTest {
     }
 
     @Test
-    void addMemberRequiresGroupMemberAdd() {
+    void renameGroupRequiresGroupUpdate() {
         ServiceHarness h = new ServiceHarness();
-        doThrow(denied()).when(h.guard).require(eq(SecurityAction.GROUP_MEMBER_ADD), any());
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.GROUP_UPDATE), any());
 
         assertThrows(AccessDeniedException.class,
-                () -> h.service.addMember(new AddMemberCommand(GROUP_ID, ALICE_ID)));
+                () -> h.service.renameGroup(new RenameGroupCommand(GROUP_ID, "renamed")));
 
         verifyNoInteractions(h.userRepository);
     }
 
     @Test
+    void deleteGroupRequiresGroupDelete() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.GROUP_DELETE), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.deleteGroup(new DeleteGroupCommand(GROUP_ID)));
+
+        verifyNoInteractions(h.userRepository, h.permissionRepository);
+    }
+
+    @Test
+    void addMemberRequiresGroupMemberAdd() {
+        ServiceHarness h = new ServiceHarness();
+        Group group = group(1, "team");
+        when(h.userRepository.findGroupById(GROUP_ID)).thenReturn(Optional.of(group));
+        doThrow(denied()).when(h.guard).requireOrAdministrator(
+                eq(SecurityAction.GROUP_MEMBER_ADD), any(), eq(h.rootTarget));
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.addMember(new AddMemberCommand(GROUP_ID, ALICE_ID)));
+
+        verify(h.userRepository).findGroupById(GROUP_ID);
+        verify(h.userRepository, never()).findById(any());
+    }
+
+    @Test
     void removeMemberRequiresGroupMemberRemove() {
         ServiceHarness h = new ServiceHarness();
-        doThrow(denied()).when(h.guard).require(eq(SecurityAction.GROUP_MEMBER_REMOVE), any());
+        Group group = group(1, "team");
+        when(h.userRepository.findGroupById(GROUP_ID)).thenReturn(Optional.of(group));
+        doThrow(denied()).when(h.guard).requireOrAdministrator(
+                eq(SecurityAction.GROUP_MEMBER_REMOVE), any(), eq(h.rootTarget));
 
         assertThrows(AccessDeniedException.class,
                 () -> h.service.removeMember(new RemoveMemberCommand(GROUP_ID, ALICE_ID)));
 
-        verifyNoInteractions(h.userRepository);
+        verify(h.userRepository).findGroupById(GROUP_ID);
+        verify(h.userRepository, never()).findById(any());
     }
 
     @Test
@@ -149,6 +187,28 @@ class SecurityApplicationServiceAccessTest {
     }
 
     @Test
+    void renameRightRequiresRightUpdate() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.RIGHT_UPDATE), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.renameRight(new RenameRightCommand(new RightId(1), "renamed")));
+
+        verifyNoInteractions(h.rightRepository);
+    }
+
+    @Test
+    void deleteRightRequiresRightDelete() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.RIGHT_DELETE), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.deleteRight(new DeleteRightCommand(new RightId(1))));
+
+        verifyNoInteractions(h.rightRepository, h.permissionRepository);
+    }
+
+    @Test
     void createRoleRequiresRoleCreate() {
         ServiceHarness h = new ServiceHarness();
         doThrow(denied()).when(h.guard).require(eq(SecurityAction.ROLE_CREATE), any());
@@ -156,6 +216,28 @@ class SecurityApplicationServiceAccessTest {
         assertThrows(AccessDeniedException.class, () -> h.service.createRole(new CreateRoleCommand("Reader")));
 
         verifyNoInteractions(h.rightRepository);
+    }
+
+    @Test
+    void renameRoleRequiresRoleUpdate() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.ROLE_UPDATE), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.renameRole(new RenameRoleCommand(new RoleId(1), "renamed")));
+
+        verifyNoInteractions(h.rightRepository);
+    }
+
+    @Test
+    void deleteRoleRequiresRoleDelete() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.ROLE_DELETE), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.deleteRole(new DeleteRoleCommand(new RoleId(1))));
+
+        verifyNoInteractions(h.rightRepository, h.permissionRepository);
     }
 
     @Test
@@ -178,6 +260,29 @@ class SecurityApplicationServiceAccessTest {
                 () -> h.service.removeRightFromRole(new RemoveRightFromRoleCommand(new RoleId(1), READ_ID)));
 
         verifyNoInteractions(h.rightRepository);
+    }
+
+    @Test
+    void registerSecuredObjectRequiresRegisterAction() {
+        ServiceHarness h = new ServiceHarness();
+        SecuredObject object = mock(SecuredObject.class);
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.SECURED_OBJECT_REGISTER), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.registerSecuredObject(new RegisterSecuredObjectCommand(object)));
+
+        verifyNoInteractions(h.securedObjectResolver);
+    }
+
+    @Test
+    void unregisterSecuredObjectRequiresUnregisterAction() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.SECURED_OBJECT_UNREGISTER), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.unregisterSecuredObject(new UnregisterSecuredObjectCommand(target(1))));
+
+        verifyNoInteractions(h.securedObjectResolver, h.permissionRepository);
     }
 
     @Test
@@ -251,7 +356,8 @@ class SecurityApplicationServiceAccessTest {
         ServiceHarness h = new ServiceHarness();
         Group own = group(1, "own");
         Group foreign = group(2, "foreign");
-        when(h.guard.isPermitted(SecurityAction.GROUP_READ, h.rootTarget)).thenReturn(false);
+        when(h.guard.isPermittedOrAdministrator(
+                eq(SecurityAction.GROUP_READ), any(), eq(h.rootTarget))).thenReturn(false);
         when(h.userRepository.findAllGroups()).thenReturn(List.of(own, foreign));
         when(h.subjectHierarchyResolver.effectiveSubjects(eq(h.principal), any()))
                 .thenReturn(Set.<AbstractUser>of(h.principal, own));
@@ -265,7 +371,8 @@ class SecurityApplicationServiceAccessTest {
     void getGroupWithoutGroupReadIsEmptyForForeignGroup() {
         ServiceHarness h = new ServiceHarness();
         Group foreign = group(2, "foreign");
-        when(h.guard.isPermitted(SecurityAction.GROUP_READ, h.rootTarget)).thenReturn(false);
+        when(h.guard.isPermittedOrAdministrator(
+                eq(SecurityAction.GROUP_READ), any(), eq(h.rootTarget))).thenReturn(false);
         when(h.userRepository.findGroupById(new GroupId(2))).thenReturn(Optional.of(foreign));
         when(h.subjectHierarchyResolver.effectiveSubjects(eq(h.principal), any()))
                 .thenReturn(Set.<AbstractUser>of(h.principal));

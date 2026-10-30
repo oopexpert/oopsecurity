@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.SubjectType;
+import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 
 import org.junit.jupiter.api.Test;
 
@@ -122,5 +123,13 @@ class GroupTest {
     @Test
     void subjectIdIsOfTypeGroup() {
         assertEquals(new SubjectId(SubjectType.GROUP, 5), group(5, "team").getSubjectId());
+    }
+
+    @Test
+    void groupIsAStableSecuredObjectTarget() {
+        Group group = group(5, "team");
+
+        assertEquals(Group.class.getName(), group.getTypeId());
+        assertEquals(new SecuredObjectId(5, Group.class.getName()), group.securedObjectId());
     }
 }

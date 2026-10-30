@@ -9,6 +9,13 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryIdGenerator;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionRepository;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUnitOfWork;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUserRepository;
 import de.oopexpert.security.domain.model.AbstractRight;
 import de.oopexpert.security.domain.model.AbstractUser;
 import de.oopexpert.security.domain.model.Permission;
@@ -29,13 +36,18 @@ import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
+import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -61,12 +73,11 @@ class SecuritySeederTest {
         h.seeder.seed(ROOT, "initial-password");
 
         Role maintainer = h.rolesByName.get(SecurityDefaults.GROUP_MAINTAINER_ROLE_NAME);
-        assertEquals(SecurityRights.groupMaintainerActions().size(), maintainer.getContainedRights().size());
-        for (SecurityAction action : SecurityRights.groupMaintainerActions()) {
-            assertTrue(contains(maintainer, action.rightName()), action.name());
-        }
-        assertFalse(contains(maintainer, SecurityAction.USER_CREATE.rightName()));
-        assertFalse(contains(maintainer, SecurityDefaults.ADMIN_RIGHT_NAME));
+        Set<String> expected = SecurityRights.groupMaintainerActions().stream()
+                .map(SecurityAction::rightName)
+                .collect(Collectors.toSet());
+
+        assertEquals(expected, containedRightNames(maintainer));
     }
 
     @Test
@@ -81,6 +92,9 @@ class SecuritySeederTest {
         assertTrue(contains(admin, SecurityDefaults.ADMIN_RIGHT_NAME));
         for (SecurityAction action : SecurityRights.administratorDirectActions()) {
             assertTrue(contains(admin, action.rightName()), action.name());
+        }
+        for (SecurityAction action : SecurityAction.values()) {
+            assertTrue(containsEffective(admin, action.rightName()), action.name());
         }
     }
 
@@ -118,15 +132,31 @@ class SecuritySeederTest {
     }
 
     @Test
-    void restoresMissingRightInSystemRole() {
+    void restoresMissingGroupMaintainerActionOnSecondSeed() {
         SeederHarness h = new SeederHarness();
         h.seeder.seed(ROOT, "initial-password");
         Role admin = h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME);
-        admin.removeRight(h.rightsByName.get(SecurityAction.USER_CREATE.rightName()));
+        admin.removeRight(h.rightsByName.get(SecurityAction.GROUP_DELETE.rightName()));
 
         h.seeder.seed(ROOT, null);
 
-        assertTrue(contains(admin, SecurityAction.USER_CREATE.rightName()));
+        assertTrue(contains(admin, SecurityAction.GROUP_DELETE.rightName()));
+    }
+
+    @Test
+    void removesGroupManagementActionsFromExistingGroupMaintainerRole() {
+        SeederHarness h = new SeederHarness();
+        h.seeder.seed(ROOT, "initial-password");
+        Role maintainer = h.rolesByName.get(SecurityDefaults.GROUP_MAINTAINER_ROLE_NAME);
+        maintainer.addRight(h.rightsByName.get(SecurityAction.GROUP_CREATE.rightName()));
+        maintainer.addRight(h.rightsByName.get(SecurityAction.GROUP_UPDATE.rightName()));
+        maintainer.addRight(h.rightsByName.get(SecurityAction.GROUP_DELETE.rightName()));
+
+        h.seeder.seed(ROOT, null);
+
+        assertFalse(contains(maintainer, SecurityAction.GROUP_CREATE.rightName()));
+        assertFalse(contains(maintainer, SecurityAction.GROUP_UPDATE.rightName()));
+        assertFalse(contains(maintainer, SecurityAction.GROUP_DELETE.rightName()));
     }
 
     @Test
@@ -144,8 +174,84 @@ class SecuritySeederTest {
         assertThrows(NullPointerException.class, () -> h.seeder.seed(null, "initial-password"));
     }
 
+    @Test
+    void seederRollsBackAllChangesWhenFinalPermissionWriteFails() {
+        InMemorySecurityDatabase database = new InMemorySecurityDatabase();
+        InMemoryUserRepository users = new InMemoryUserRepository(database);
+        InMemoryRightRepository rights = new InMemoryRightRepository(database);
+        InMemoryPermissionRepository permissionDelegate = new InMemoryPermissionRepository(database);
+        PasswordHasherPort hasher = mock(PasswordHasherPort.class);
+        IdGeneratorPort ids = new InMemoryIdGenerator(database);
+        InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(
+                database, new InMemorySecuredObjectRegistry());
+        when(hasher.hash("initial-password")).thenReturn("test-hash");
+        PermissionRepositoryPort failingPermissions = new PermissionRepositoryPort() {
+            @Override
+            public Optional<Permission> findById(PermissionId permissionId) {
+                return permissionDelegate.findById(permissionId);
+            }
+
+            @Override
+            public Optional<Permission> findByTriple(
+                    AbstractUser subject,
+                    AbstractRight authority,
+                    SecuredObjectId target) {
+                return permissionDelegate.findByTriple(subject, authority, target);
+            }
+
+            @Override
+            public List<Permission> findBySubject(AbstractUser subject) {
+                return permissionDelegate.findBySubject(subject);
+            }
+
+            @Override
+            public List<Permission> findAll() {
+                return permissionDelegate.findAll();
+            }
+
+            @Override
+            public Permission save(Permission permission) {
+                throw new IllegalStateException("injected seed permission failure");
+            }
+
+            @Override
+            public void delete(Permission permission) {
+                permissionDelegate.delete(permission);
+            }
+        };
+        SecuritySeeder seeder = new SecuritySeeder(
+                users, rights, failingPermissions, hasher, ids, unitOfWork);
+
+        assertThrows(IllegalStateException.class, () -> seeder.seed(ROOT, "initial-password"));
+
+        assertTrue(users.findAllUsers().isEmpty());
+        assertTrue(users.findAllGroups().isEmpty());
+        assertTrue(rights.findAllRights().isEmpty());
+        assertTrue(rights.findAllRoles().isEmpty());
+        assertTrue(permissionDelegate.findAll().isEmpty());
+        assertEquals(new RightId(1), ids.nextRightId());
+        assertEquals(new RoleId(1), ids.nextRoleId());
+        assertEquals(new UserId(1), ids.nextUserId());
+    }
+
     private static boolean contains(Role role, String rightName) {
         return role.getContainedRights().stream().anyMatch(right -> right.getName().equals(rightName));
+    }
+
+    private static boolean containsEffective(Role role, String rightName) {
+        if (contains(role, rightName)) {
+            return true;
+        }
+        return role.getContainedRights().stream()
+                .filter(Role.class::isInstance)
+                .map(Role.class::cast)
+                .anyMatch(containedRole -> containsEffective(containedRole, rightName));
+    }
+
+    private static Set<String> containedRightNames(Role role) {
+        Set<String> names = new HashSet<>();
+        role.getContainedRights().forEach(right -> names.add(right.getName()));
+        return names;
     }
 
     /** In-memory behaviour for the ports, created fresh for every test. */
@@ -221,7 +327,13 @@ class SecuritySeederTest {
                 return permission;
             });
 
-            this.seeder = new SecuritySeeder(users, rights, permissions, hasher, ids);
+            UnitOfWorkPort unitOfWork = new UnitOfWorkPort() {
+                @Override
+                public <T> T execute(Supplier<T> work) {
+                    return work.get();
+                }
+            };
+            this.seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork);
         }
     }
 }

@@ -34,7 +34,7 @@ class SecurityRightsTest {
     }
 
     @Test
-    void groupMaintainerAndAdministratorActionsPartitionAllActions() {
+    void groupMaintainerActionsAreExcludedFromAdministratorDirectActions() {
         Set<SecurityAction> all = EnumSet.copyOf(SecurityRights.groupMaintainerActions());
         all.addAll(SecurityRights.administratorDirectActions());
 
@@ -50,8 +50,29 @@ class SecurityRightsTest {
 
         assertFalse(actions.contains(SecurityAction.USER_CREATE));
         assertFalse(actions.contains(SecurityAction.USER_DELETE));
+        assertFalse(actions.contains(SecurityAction.SECURED_OBJECT_REGISTER));
+        assertFalse(actions.contains(SecurityAction.SECURED_OBJECT_UNREGISTER));
+        assertFalse(actions.contains(SecurityAction.RIGHT_CREATE));
+        assertFalse(actions.contains(SecurityAction.RIGHT_UPDATE));
+        assertFalse(actions.contains(SecurityAction.RIGHT_DELETE));
+        assertFalse(actions.contains(SecurityAction.ROLE_CREATE));
+        assertFalse(actions.contains(SecurityAction.ROLE_UPDATE));
+        assertFalse(actions.contains(SecurityAction.ROLE_DELETE));
         assertFalse(actions.contains(SecurityAction.PERMISSION_GRANT));
         assertFalse(actions.contains(SecurityAction.ROLE_RIGHT_ADD));
+    }
+
+    @Test
+    void groupMaintainerCanManageGroups() {
+        Set<SecurityAction> actions = SecurityRights.groupMaintainerActions();
+
+        assertFalse(actions.contains(SecurityAction.USER_READ));
+        assertTrue(actions.contains(SecurityAction.GROUP_READ));
+        assertFalse(actions.contains(SecurityAction.GROUP_CREATE));
+        assertFalse(actions.contains(SecurityAction.GROUP_UPDATE));
+        assertFalse(actions.contains(SecurityAction.GROUP_DELETE));
+        assertTrue(actions.contains(SecurityAction.GROUP_MEMBER_ADD));
+        assertTrue(actions.contains(SecurityAction.GROUP_MEMBER_REMOVE));
     }
 
     @Test

@@ -12,6 +12,7 @@ import java.util.Optional;
 
 public interface RightRepositoryPort {
 
+    /** Resolves the canonical authority instance, including nested role references. */
     Optional<AbstractRight> findById(AuthorityId authorityId);
 
     Optional<Right> findRightById(RightId rightId);
@@ -22,10 +23,13 @@ public interface RightRepositoryPort {
 
     Optional<Role> findRoleByName(String name);
 
+    /** Liefert nur aktive Rechte; verschachtelte Rollenreferenzen muessen im Objektgraphen aufgeloest sein. */
     List<Right> findAllRights();
 
+    /** Liefert nur aktive Rollen mit ihren gespeicherten, rekonstruierten Authority-Referenzen. */
     List<Role> findAllRoles();
 
+    /** Persists the authority while preserving canonical references in role composition. */
     void save(AbstractRight authority);
 
     void delete(AbstractRight authority);

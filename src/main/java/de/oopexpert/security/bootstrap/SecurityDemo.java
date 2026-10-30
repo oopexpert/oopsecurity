@@ -23,13 +23,17 @@ public final class SecurityDemo {
     }
 
     public static void run(SecurityAssembly assembly) {
+        run(assembly, false);
+    }
+
+    public static void run(SecurityAssembly assembly, boolean json) {
         SecurityUseCase useCase = assembly.useCase();
 
         String initialPassword = assembly.initialAdminPassword().orElseThrow();
         LoginSession login = useCase.login(new LoginCommand(
                 SecurityDefaults.ADMIN_USERNAME,
                 initialPassword));
-        System.out.println("Angemeldet als " + login.username());
+        if (!json) System.out.println("Angemeldet als " + login.username());
         useCase.changeOwnPassword(new ChangeOwnPasswordCommand(initialPassword, "Demo-Passwort-1"));
 
         UserView alice = useCase.createUser(new CreateUserCommand("alice", "secret123"));
@@ -51,7 +55,6 @@ public final class SecurityDemo {
                 alice.subjectId(),
                 read.authorityId(),
                 assembly.rootTarget());
-        System.out.println("alice darf READ: " + permitted);
 
         boolean admin = useCase.hasPermission(
                 de.oopexpert.security.domain.model.ids.SubjectId.of(login.userId()),
@@ -61,7 +64,15 @@ public final class SecurityDemo {
                         .orElseThrow()
                         .authorityId(),
                 assembly.rootTarget());
-        System.out.println("security_admin ist Administrator: " + admin);
+        if (json) {
+            System.out.println(de.oopexpert.security.adapters.inbound.cli.JsonWriter.write(
+                    java.util.Map.of("ok", true, "command", "demo", "data",
+                            java.util.Map.of("login", login.username(), "aliceCanRead", permitted,
+                                    "adminIsAdministrator", admin))));
+        } else {
+            System.out.println("alice darf READ: " + permitted);
+            System.out.println("security_admin ist Administrator: " + admin);
+        }
 
         useCase.logout();
     }

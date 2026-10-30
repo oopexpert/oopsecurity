@@ -7,17 +7,17 @@ import java.util.Set;
 
 /**
  * Eingebaute System-Rechte und -Rollen der Sicherheitsverwaltung.
- * Der Administrator ist aus dem Admin-Marker, der GroupMaintainer-Rolle und allen
- * uebrigen Aktionsrechten komponiert; die GroupMaintainer-Rolle enthaelt nur Gruppenrechte.
+ * Der Administrator ist aus dem Admin-Marker und allen Aktionsrechten komponiert.
+ * GroupMaintainer enthaelt nur gruppenbezogene Lese- und Mitgliedschaftsrechte.
  */
 public final class SecurityRights {
 
     private static final Set<SecurityAction> GROUP_MAINTAINER_ACTIONS = Collections.unmodifiableSet(EnumSet.of(
-            SecurityAction.USER_READ,
             SecurityAction.GROUP_READ,
-            SecurityAction.GROUP_CREATE,
             SecurityAction.GROUP_MEMBER_ADD,
             SecurityAction.GROUP_MEMBER_REMOVE));
+
+    private static final Set<SecurityAction> ADMINISTRATOR_DIRECT_ACTIONS = administratorDirectActionsInternal();
 
     private static final Set<String> SYSTEM_RIGHT_NAMES = systemRightNames();
     private static final Set<String> SYSTEM_ROLE_NAMES = Set.of(
@@ -33,8 +33,14 @@ public final class SecurityRights {
 
     /** Alle Aktionen, die direkt (nicht ueber die GroupMaintainer-Rolle) im Administrator liegen. */
     public static Set<SecurityAction> administratorDirectActions() {
+        return ADMINISTRATOR_DIRECT_ACTIONS;
+    }
+
+    private static Set<SecurityAction> administratorDirectActionsInternal() {
         Set<SecurityAction> result = EnumSet.allOf(SecurityAction.class);
-        result.removeAll(GROUP_MAINTAINER_ACTIONS);
+        result.remove(SecurityAction.GROUP_READ);
+        result.remove(SecurityAction.GROUP_MEMBER_ADD);
+        result.remove(SecurityAction.GROUP_MEMBER_REMOVE);
         return Collections.unmodifiableSet(result);
     }
 

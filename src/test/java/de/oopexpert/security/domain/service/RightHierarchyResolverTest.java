@@ -25,6 +25,36 @@ class RightHierarchyResolverTest {
     }
 
     @Test
+    void deletedRightDoesNotResolve() {
+        Right read = right(1, "READ");
+        read.markDeleted();
+
+        assertEquals(Set.of(), resolver.effectiveRights(read));
+    }
+
+    @Test
+    void deletedContainedRightDoesNotResolveThroughRole() {
+        Role reader = role(1, "Reader");
+        Right read = right(1, "READ");
+        read.markDeleted();
+        reader.addRight(read);
+
+        assertEquals(Set.of(reader), resolver.effectiveRights(reader));
+    }
+
+    @Test
+    void deletedNestedRoleAndItsContentsDoNotResolveThroughParentRole() {
+        Role parent = role(1, "Parent");
+        Role nested = role(2, "Nested");
+        Right read = right(1, "READ");
+        nested.addRight(read);
+        nested.markDeleted();
+        parent.addRight(nested);
+
+        assertEquals(Set.of(parent), resolver.effectiveRights(parent));
+    }
+
+    @Test
     void emptyRoleResolvesToItself() {
         Role reader = role(1, "Reader");
 

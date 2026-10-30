@@ -14,8 +14,10 @@ import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
+import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 
 import java.util.Objects;
+import java.util.List;
 
 /**
  * Legt die eingebauten System-Rechte, -Rollen und den Seed-Administrator an und gleicht
@@ -28,18 +30,21 @@ public final class SecuritySeeder {
     private final PermissionRepositoryPort permissionRepository;
     private final PasswordHasherPort passwordHasher;
     private final IdGeneratorPort idGenerator;
+    private final UnitOfWorkPort unitOfWork;
 
     public SecuritySeeder(
             UserRepositoryPort userRepository,
             RightRepositoryPort rightRepository,
             PermissionRepositoryPort permissionRepository,
             PasswordHasherPort passwordHasher,
-            IdGeneratorPort idGenerator) {
+            IdGeneratorPort idGenerator,
+            UnitOfWorkPort unitOfWork) {
         this.userRepository = Objects.requireNonNull(userRepository);
         this.rightRepository = Objects.requireNonNull(rightRepository);
         this.permissionRepository = Objects.requireNonNull(permissionRepository);
         this.passwordHasher = Objects.requireNonNull(passwordHasher);
         this.idGenerator = Objects.requireNonNull(idGenerator);
+        this.unitOfWork = Objects.requireNonNull(unitOfWork);
     }
 
     /**
@@ -48,6 +53,10 @@ public final class SecuritySeeder {
      */
     public boolean seed(SecuredObjectId rootTarget, String initialAdminPassword) {
         Objects.requireNonNull(rootTarget, "rootTarget must not be null");
+        return unitOfWork.execute(() -> seedInTransaction(rootTarget, initialAdminPassword));
+    }
+
+    private boolean seedInTransaction(SecuredObjectId rootTarget, String initialAdminPassword) {
 
         for (String name : SecurityRights.systemRightNames()) {
             ensureRight(name);
@@ -55,6 +64,14 @@ public final class SecuritySeeder {
 
         Role groupMaintainer = ensureRole(SecurityDefaults.GROUP_MAINTAINER_ROLE_NAME);
         boolean changed = false;
+        for (AbstractRight right : List.copyOf(groupMaintainer.getContainedRights())) {
+            if (SecurityRights.isSystemRight(right.getName())
+                    && !SecurityRights.groupMaintainerActions().stream()
+                            .anyMatch(action -> action.rightName().equals(right.getName()))) {
+                groupMaintainer.removeRight(right);
+                changed = true;
+            }
+        }
         for (SecurityAction action : SecurityRights.groupMaintainerActions()) {
             changed |= addIfMissing(groupMaintainer, ensureRight(action.rightName()));
         }

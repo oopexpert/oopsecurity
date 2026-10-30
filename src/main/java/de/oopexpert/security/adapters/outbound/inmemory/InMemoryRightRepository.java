@@ -25,21 +25,21 @@ public final class InMemoryRightRepository implements RightRepositoryPort {
     public Optional<AbstractRight> findById(AuthorityId authorityId) {
         Objects.requireNonNull(authorityId, "authorityId must not be null");
         return switch (authorityId.type()) {
-            case RIGHT -> Optional.<AbstractRight>ofNullable(database.rights().get(authorityId.value()));
-            case ROLE -> Optional.<AbstractRight>ofNullable(database.roles().get(authorityId.value()));
+            case RIGHT -> findRightById(new RightId(authorityId.value())).map(right -> right);
+            case ROLE -> findRoleById(new RoleId(authorityId.value())).map(role -> role);
         };
     }
 
     @Override
     public Optional<Right> findRightById(RightId rightId) {
         Objects.requireNonNull(rightId, "rightId must not be null");
-        return Optional.ofNullable(database.rights().get(rightId.value()));
+        return Optional.ofNullable(database.rights().get(rightId.value())).filter(right -> !right.isDeleted());
     }
 
     @Override
     public Optional<Role> findRoleById(RoleId roleId) {
         Objects.requireNonNull(roleId, "roleId must not be null");
-        return Optional.ofNullable(database.roles().get(roleId.value()));
+        return Optional.ofNullable(database.roles().get(roleId.value())).filter(role -> !role.isDeleted());
     }
 
     @Override
@@ -48,6 +48,7 @@ public final class InMemoryRightRepository implements RightRepositoryPort {
             return Optional.empty();
         }
         return database.rights().values().stream()
+                .filter(right -> !right.isDeleted())
                 .filter(right -> right.getName().equals(name))
                 .findFirst();
     }
@@ -58,18 +59,23 @@ public final class InMemoryRightRepository implements RightRepositoryPort {
             return Optional.empty();
         }
         return database.roles().values().stream()
+                .filter(role -> !role.isDeleted())
                 .filter(role -> role.getName().equals(name))
                 .findFirst();
     }
 
     @Override
     public List<Right> findAllRights() {
-        return new ArrayList<>(database.rights().values());
+        return database.rights().values().stream()
+                .filter(right -> !right.isDeleted())
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
     }
 
     @Override
     public List<Role> findAllRoles() {
-        return new ArrayList<>(database.roles().values());
+        return database.roles().values().stream()
+                .filter(role -> !role.isDeleted())
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
     }
 
     @Override

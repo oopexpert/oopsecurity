@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.SubjectType;
+import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 
 import org.junit.jupiter.api.Test;
 
@@ -17,17 +18,17 @@ class UserTest {
 
     @Test
     void rejectsNonPositiveId() {
-        assertThrows(IllegalArgumentException.class, () -> new User(0, "alice", "hash"));
+        assertThrows(DomainInvariantException.class, () -> new User(0, "alice", "hash"));
     }
 
     @Test
     void rejectsBlankName() {
-        assertThrows(IllegalArgumentException.class, () -> new User(1, "  ", "hash"));
+        assertThrows(DomainInvariantException.class, () -> new User(1, "  ", "hash"));
     }
 
     @Test
     void rejectsNameLongerThan30Characters() {
-        assertThrows(IllegalArgumentException.class, () -> new User(1, "a".repeat(31), "hash"));
+        assertThrows(DomainInvariantException.class, () -> new User(1, "a".repeat(31), "hash"));
     }
 
     @Test

@@ -70,6 +70,28 @@ public final class AccessGuard {
     }
 
     public void require(SecurityAction action, SecuredObjectId target) {
+        require(action, target, null);
+    }
+
+    public void authenticateFor(SecurityAction action, SecuredObjectId target) {
+        Objects.requireNonNull(action, "action must not be null");
+        Objects.requireNonNull(target, "target must not be null");
+        try {
+            principal();
+        } catch (NotAuthenticatedException | PasswordChangeRequiredException e) {
+            record(null, action, target, AuditEvent.Outcome.DENIED);
+            throw e;
+        }
+    }
+
+    public void requireOrAdministrator(
+            SecurityAction action,
+            SecuredObjectId target,
+            SecuredObjectId administratorTarget) {
+        require(action, target, Objects.requireNonNull(administratorTarget, "administratorTarget must not be null"));
+    }
+
+    private void require(SecurityAction action, SecuredObjectId target, SecuredObjectId administratorTarget) {
         Objects.requireNonNull(action, "action must not be null");
         Objects.requireNonNull(target, "target must not be null");
         User user;
@@ -79,7 +101,12 @@ public final class AccessGuard {
             record(null, action, target, AuditEvent.Outcome.DENIED);
             throw e;
         }
-        boolean permitted = check(user, action, target);
+        boolean permitted = check(user, action, target)
+                || administratorTarget != null && policy.isAdministrator(
+                        user,
+                        administratorTarget,
+                        permissionRepository.findAll(),
+                        userRepository.findAllGroups());
         record(user, action, target, permitted ? AuditEvent.Outcome.ALLOWED : AuditEvent.Outcome.DENIED);
         if (!permitted) {
             throw new AccessDeniedException(action.name());
@@ -94,6 +121,22 @@ public final class AccessGuard {
         Objects.requireNonNull(action, "action must not be null");
         Objects.requireNonNull(target, "target must not be null");
         return check(principal(), action, target);
+    }
+
+    public boolean isPermittedOrAdministrator(
+            SecurityAction action,
+            SecuredObjectId target,
+            SecuredObjectId administratorTarget) {
+        Objects.requireNonNull(action, "action must not be null");
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(administratorTarget, "administratorTarget must not be null");
+        User user = principal();
+        return check(user, action, target)
+                || policy.isAdministrator(
+                        user,
+                        administratorTarget,
+                        permissionRepository.findAll(),
+                        userRepository.findAllGroups());
     }
 
     private boolean check(User user, SecurityAction action, SecuredObjectId target) {

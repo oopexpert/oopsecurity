@@ -12,6 +12,10 @@ import static org.mockito.Mockito.verify;
 
 import de.oopexpert.security.domain.model.AuditEvent;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -44,6 +48,22 @@ class SystemAdaptersTest {
                 1L, null, "LOGIN", null, AuditEvent.Outcome.FAILURE));
 
         verify(logger).log(eq(System.Logger.Level.WARNING), anyString(), any(Object[].class));
+    }
+
+    @Test
+    void auditCanBeWrittenAsJsonLine() {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        SystemLoggerAudit.json(output).record(new AuditEvent(
+                7L, "alice\"admin", "USER_CREATE", "root#1", AuditEvent.Outcome.ALLOWED));
+
+        String json = bytes.toString(StandardCharsets.UTF_8).trim();
+        assertTrue(json.startsWith("{\"type\":\"audit\""));
+        assertTrue(json.contains("\"principal\":\"alice\\\"admin\""));
+        assertTrue(json.contains("\"action\":\"USER_CREATE\""));
+        assertTrue(json.contains("\"outcome\":\"ALLOWED\""));
+        assertTrue(json.endsWith("}"));
     }
 
     @Test

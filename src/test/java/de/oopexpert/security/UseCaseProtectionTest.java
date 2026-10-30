@@ -7,9 +7,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import de.oopexpert.security.bootstrap.SecurityAssembly;
 import de.oopexpert.security.bootstrap.SecurityConfig;
 import de.oopexpert.security.domain.model.SecuritySystem;
+import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.exception.NotAuthenticatedException;
 import de.oopexpert.security.domain.model.ids.AuthorityId;
 import de.oopexpert.security.domain.model.ids.AuthorityType;
+import de.oopexpert.security.ports.inbound.command.DeleteGroupCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRightCommand;
+import de.oopexpert.security.ports.inbound.command.RenameGroupCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRightCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRoleCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
 import de.oopexpert.security.domain.model.ids.GroupId;
 import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.RightId;
@@ -111,6 +118,27 @@ class UseCaseProtectionTest {
         }
         if (type == Class.class) {
             return SecuritySystem.class;
+        }
+        if (type == SecuredObject.class) {
+            return new SecuritySystem(2);
+        }
+        if (type == DeleteGroupCommand.class) {
+            return new DeleteGroupCommand(null);
+        }
+        if (type == RenameGroupCommand.class) {
+            return new RenameGroupCommand(null, null);
+        }
+        if (type == DeleteRightCommand.class) {
+            return new DeleteRightCommand(null);
+        }
+        if (type == RenameRightCommand.class) {
+            return new RenameRightCommand(null, null);
+        }
+        if (type == DeleteRoleCommand.class) {
+            return new DeleteRoleCommand(null);
+        }
+        if (type == RenameRoleCommand.class) {
+            return new RenameRoleCommand(null, null);
         }
         if (type.isRecord()) {
             RecordComponent[] components = type.getRecordComponents();

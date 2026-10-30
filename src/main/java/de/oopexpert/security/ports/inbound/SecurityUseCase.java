@@ -17,10 +17,18 @@ import de.oopexpert.security.ports.inbound.command.CreateGroupCommand;
 import de.oopexpert.security.ports.inbound.command.CreateRightCommand;
 import de.oopexpert.security.ports.inbound.command.CreateRoleCommand;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteGroupCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRightCommand;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.command.LoginCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveMemberCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveRightFromRoleCommand;
+import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
+import de.oopexpert.security.ports.inbound.command.RenameGroupCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRightCommand;
+import de.oopexpert.security.ports.inbound.command.DeleteRoleCommand;
+import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
+import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
@@ -46,6 +54,10 @@ public interface SecurityUseCase {
 
     GroupView createGroup(CreateGroupCommand command);
 
+    GroupView renameGroup(RenameGroupCommand command);
+
+    void deleteGroup(DeleteGroupCommand command);
+
     Optional<GroupView> getGroup(GroupId groupId);
 
     List<GroupView> getGroups();
@@ -56,11 +68,19 @@ public interface SecurityUseCase {
 
     RightView createRight(CreateRightCommand command);
 
+    RightView renameRight(RenameRightCommand command);
+
+    void deleteRight(DeleteRightCommand command);
+
     Optional<RightView> getRight(RightId rightId);
 
     List<RightView> getRights();
 
     RoleView createRole(CreateRoleCommand command);
+
+    RoleView renameRole(RenameRoleCommand command);
+
+    void deleteRole(DeleteRoleCommand command);
 
     Optional<RoleView> getRole(RoleId roleId);
 
@@ -71,6 +91,10 @@ public interface SecurityUseCase {
     void addRightToRole(AddRightToRoleCommand command);
 
     void removeRightFromRole(RemoveRightFromRoleCommand command);
+
+    void registerSecuredObject(RegisterSecuredObjectCommand command);
+
+    void unregisterSecuredObject(UnregisterSecuredObjectCommand command);
 
     PermissionView grantPermission(GrantPermissionCommand command);
 

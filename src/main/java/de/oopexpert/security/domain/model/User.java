@@ -37,6 +37,12 @@ public final class User extends AbstractUser {
         this.passwordHash = passwordHash;
     }
 
+    public void restoreState(String name, String passwordHash, boolean passwordChangeRequired) {
+        rename(name);
+        setPasswordHash(passwordHash);
+        this.passwordChangeRequired = passwordChangeRequired;
+    }
+
     @Override
     public SubjectId getSubjectId() {
         return SubjectId.of(new UserId(getId()));

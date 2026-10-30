@@ -38,7 +38,9 @@ final class ViewMapper {
     static GroupView toView(Group group) {
         Set<SubjectId> members = new LinkedHashSet<>();
         for (AbstractUser member : group.getMembers()) {
-            members.add(member.getSubjectId());
+            if (!(member instanceof Group memberGroup) || !memberGroup.isDeleted()) {
+                members.add(member.getSubjectId());
+            }
         }
         return new GroupView(new GroupId(group.getId()), group.getName(), members);
     }

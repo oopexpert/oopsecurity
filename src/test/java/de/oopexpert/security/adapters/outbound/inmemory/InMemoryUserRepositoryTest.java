@@ -83,6 +83,25 @@ class InMemoryUserRepositoryTest {
     }
 
     @Test
+    void deletedGroupRemainsStoredButIsHiddenFromQueriesAndItsNameCanBeReused() {
+        InMemoryUserRepository repository = newRepository();
+        Group deleted = group(1, "team");
+        deleted.markDeleted();
+        Group replacement = group(2, "team");
+        repository.save(deleted);
+
+        assertTrue(repository.findGroupById(new GroupId(1)).isEmpty());
+        assertTrue(repository.findById(SubjectId.of(new GroupId(1))).isEmpty());
+        assertTrue(repository.findGroupByName("team").isEmpty());
+        assertTrue(repository.findAllGroups().isEmpty());
+
+        repository.save(replacement);
+
+        assertEquals(Optional.of(replacement), repository.findGroupByName("team"));
+        assertEquals(List.of(replacement), repository.findAllGroups());
+    }
+
+    @Test
     void findByNameReturnsEmptyForNull() {
         InMemoryUserRepository repository = newRepository();
 

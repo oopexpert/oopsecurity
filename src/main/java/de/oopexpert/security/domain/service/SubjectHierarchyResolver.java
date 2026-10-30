@@ -26,7 +26,7 @@ public final class SubjectHierarchyResolver {
         while (!queue.isEmpty()) {
             AbstractUser current = queue.removeFirst();
             for (Group group : allGroups) {
-                if (group.getMembers().contains(current) && result.add(group)) {
+                if (!group.isDeleted() && group.getMembers().contains(current) && result.add(group)) {
                     queue.addLast(group);
                 }
             }

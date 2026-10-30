@@ -241,6 +241,20 @@ class SecurityAccessPolicyTest {
     }
 
     @Test
+    void systemRolesAreNotRenamableOrDeletable() {
+        SecurityAccessPolicy policy = policy();
+        Role admin = role(1, SecurityDefaults.ADMIN_ROLE_NAME);
+        Role maintainer = role(2, SecurityDefaults.GROUP_MAINTAINER_ROLE_NAME);
+
+        assertThrows(SystemObjectProtectedException.class, () -> policy.assertRoleRenamable(admin, "Admin2"));
+        assertThrows(SystemObjectProtectedException.class, () -> policy.assertRoleRenamable(maintainer, "GM2"));
+        assertThrows(SystemObjectProtectedException.class, () -> policy.assertRoleDeletable(admin));
+        assertThrows(SystemObjectProtectedException.class, () -> policy.assertRoleDeletable(maintainer));
+        assertDoesNotThrow(() -> policy.assertRoleRenamable(role(3, "Custom"), "Renamed"));
+        assertDoesNotThrow(() -> policy.assertRoleDeletable(role(4, "Custom")));
+    }
+
+    @Test
     void seedAdminCannotBeDeletedOrRenamed() {
         SecurityAccessPolicy policy = policy();
         User seed = user(1, SecurityDefaults.ADMIN_USERNAME);

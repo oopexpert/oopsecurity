@@ -23,6 +23,9 @@ import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.SecuredObjectResolverPort;
 import de.oopexpert.security.ports.outbound.SessionPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
+import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
+
+import java.util.function.Supplier;
 
 /**
  * Bundles freshly created Mockito mocks and the service under test.
@@ -47,6 +50,12 @@ final class ServiceHarness {
     final SecurityAccessPolicy accessPolicy = mock(SecurityAccessPolicy.class);
     final AuditPort audit = mock(AuditPort.class);
     final ClockPort clock = mock(ClockPort.class);
+    final UnitOfWorkPort unitOfWork = new UnitOfWorkPort() {
+        @Override
+        public <T> T execute(Supplier<T> work) {
+            return work.get();
+        }
+    };
     final SecuredObjectId rootTarget = target(1000);
     final User principal = user(99, "principal");
 
@@ -56,6 +65,7 @@ final class ServiceHarness {
         when(guard.principal()).thenReturn(principal);
         when(guard.authenticatedUser()).thenReturn(principal);
         when(guard.isPermitted(any(), any())).thenReturn(true);
+        when(guard.isPermittedOrAdministrator(any(), any(), any())).thenReturn(true);
         when(clock.currentTimeMillis()).thenReturn(1_000L);
         return new SecurityApplicationService(
             userRepository,
@@ -73,6 +83,7 @@ final class ServiceHarness {
             guard,
             accessPolicy,
             audit,
-            clock);
+            clock,
+            unitOfWork);
     }
 }

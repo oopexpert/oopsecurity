@@ -1,0 +1,167 @@
+package de.oopexpert.security.adapters.inbound.cli;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import de.oopexpert.security.domain.model.LoginSession;
+import de.oopexpert.security.domain.model.SecuredObject;
+import de.oopexpert.security.domain.model.ids.GroupId;
+import de.oopexpert.security.domain.model.ids.SecuredObjectId;
+import de.oopexpert.security.domain.model.ids.UserId;
+import de.oopexpert.security.ports.inbound.SecurityUseCase;
+import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
+import de.oopexpert.security.ports.inbound.command.LoginCommand;
+import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
+import de.oopexpert.security.ports.inbound.view.UserView;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Optional;
+import java.util.Scanner;
+
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+class SecurityCliTest {
+
+    private static final SecuredObjectId ROOT = new SecuredObjectId(1, "test.Root");
+
+    @Test
+    void createUserSupportsQuotedNameAndReadsPasswordFromFallbackInput() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.createUser(any())).thenReturn(new UserView(new UserId(7), "Alice Smith", false));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        SecurityCli cli = new SecurityCli(useCase, ROOT);
+
+        cli.run(new Scanner("create-user \"Alice Smith\"\nsecret123\nquit\n"), output);
+
+        ArgumentCaptor<CreateUserCommand> command = ArgumentCaptor.forClass(CreateUserCommand.class);
+        verify(useCase).createUser(command.capture());
+        assertTrue(command.getValue().username().equals("Alice Smith"));
+        assertTrue(command.getValue().password().equals("secret123"));
+        String text = bytes.toString(StandardCharsets.UTF_8);
+        assertTrue(text.contains("user id=7 name=Alice Smith"));
+        assertFalse(text.contains("secret123"));
+    }
+
+    @Test
+    void loginReadsPasswordWithoutIncludingItInOutput() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.login(any())).thenReturn(new LoginSession(new UserId(5), "alice", 100L));
+        when(useCase.getUsers()).thenReturn(List.of());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        new SecurityCli(useCase, ROOT).run(new Scanner("login alice\nsecret123\nquit\n"), output);
+
+        ArgumentCaptor<LoginCommand> command = ArgumentCaptor.forClass(LoginCommand.class);
+        verify(useCase).login(command.capture());
+        assertTrue(command.getValue().password().equals("secret123"));
+        assertFalse(bytes.toString(StandardCharsets.UTF_8).contains("secret123"));
+    }
+
+    @Test
+    void registerObjectBuildsCliSecuredObjectFromIdAndType() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        new SecurityCli(useCase, ROOT).run(new Scanner("register-object 42 example.Document\nquit\n"), output);
+
+        ArgumentCaptor<RegisterSecuredObjectCommand> command = ArgumentCaptor.forClass(RegisterSecuredObjectCommand.class);
+        verify(useCase).registerSecuredObject(command.capture());
+        SecuredObject object = command.getValue().securedObject();
+        assertTrue(object.getId() == 42);
+        assertTrue(object.getTypeId().equals("example.Document"));
+    }
+
+    @Test
+    void malformedIdsProduceGermanErrorWithoutStacktrace() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        new SecurityCli(useCase, ROOT).run(new Scanner("delete-group nope\nquit\n"), output);
+
+        String text = bytes.toString(StandardCharsets.UTF_8);
+        assertTrue(text.contains("ID muss eine gültige Zahl sein"));
+        assertFalse(text.contains("NumberFormatException"));
+    }
+
+    @Test
+    void updateGroupCommandDispatchesAndPrintsResult() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.renameGroup(any())).thenReturn(
+                new de.oopexpert.security.ports.inbound.view.GroupView(new GroupId(9), "New Team", java.util.Set.of()));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        new SecurityCli(useCase, ROOT).run(new Scanner("rename-group 9 \"New Team\"\nquit\n"), output);
+
+        verify(useCase).renameGroup(new de.oopexpert.security.ports.inbound.command.RenameGroupCommand(
+                new GroupId(9), "New Team"));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("group id=9 name=New Team"));
+    }
+
+    @Test
+    void jsonCommandReturnsSingleParseableEnvelope() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.getGroups()).thenReturn(List.of(
+                new de.oopexpert.security.ports.inbound.view.GroupView(new GroupId(4), "Team \"Blue\"", java.util.Set.of())));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        SecurityCli cli = new SecurityCli(useCase, ROOT, true);
+
+        int exitCode = cli.runCommand(List.of("groups"), new Scanner(""), output);
+
+        assertTrue(exitCode == 0);
+        String json = bytes.toString(StandardCharsets.UTF_8).trim();
+        assertTrue(json.contains("\"ok\":true"));
+        assertTrue(json.contains("\"command\":\"groups\""));
+        assertTrue(json.contains("\"data\":{"));
+        assertTrue(json.contains("\"groups\":["));
+        assertTrue(json.contains("Team \\\"Blue\\\""));
+        assertTrue(json.endsWith("}"));
+    }
+
+    @Test
+    void jsonCommandUsesErrorEnvelopeAndNonzeroExitCode() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        SecurityCli cli = new SecurityCli(useCase, ROOT, true);
+
+        int exitCode = cli.runCommand(List.of("delete-group", "bad"), new Scanner(""), output);
+
+        assertTrue(exitCode != 0);
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("\"ok\":false"));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("\"code\":\"INVALID_ARGUMENT\""));
+    }
+
+    @Test
+    void jsonPasswordCommandHasNoTextPromptOrOutput() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.login(any())).thenReturn(new LoginSession(new UserId(5), "alice", 100L));
+        when(useCase.getUsers()).thenReturn(List.of());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        SecurityCli cli = new SecurityCli(useCase, ROOT, true);
+
+        int exitCode = cli.runCommand(List.of("login", "alice"), new Scanner("secret123\n"), output);
+
+        String json = bytes.toString(StandardCharsets.UTF_8).trim();
+        assertTrue(exitCode == 0);
+        assertTrue(json.startsWith("{"));
+        assertTrue(json.contains("\"ok\":true"));
+        assertTrue(json.endsWith("}"));
+        assertFalse(json.contains("Passwort"));
+        assertFalse(json.contains("secret123"));
+    }
+}

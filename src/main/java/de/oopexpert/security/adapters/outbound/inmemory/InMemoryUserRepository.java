@@ -26,7 +26,7 @@ public final class InMemoryUserRepository implements UserRepositoryPort {
         Objects.requireNonNull(subjectId, "subjectId must not be null");
         return switch (subjectId.type()) {
             case USER -> Optional.<AbstractUser>ofNullable(database.users().get(subjectId.value()));
-            case GROUP -> Optional.<AbstractUser>ofNullable(database.groups().get(subjectId.value()));
+            case GROUP -> findGroupById(new GroupId(subjectId.value())).map(group -> group);
         };
     }
 
@@ -39,7 +39,7 @@ public final class InMemoryUserRepository implements UserRepositoryPort {
     @Override
     public Optional<Group> findGroupById(GroupId groupId) {
         Objects.requireNonNull(groupId, "groupId must not be null");
-        return Optional.ofNullable(database.groups().get(groupId.value()));
+        return Optional.ofNullable(database.groups().get(groupId.value())).filter(group -> !group.isDeleted());
     }
 
     @Override
@@ -58,6 +58,7 @@ public final class InMemoryUserRepository implements UserRepositoryPort {
             return Optional.empty();
         }
         return database.groups().values().stream()
+                .filter(group -> !group.isDeleted())
                 .filter(group -> group.getName().equals(name))
                 .findFirst();
     }
@@ -69,7 +70,9 @@ public final class InMemoryUserRepository implements UserRepositoryPort {
 
     @Override
     public List<Group> findAllGroups() {
-        return new ArrayList<>(database.groups().values());
+        return database.groups().values().stream()
+                .filter(group -> !group.isDeleted())
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
     }
 
     @Override

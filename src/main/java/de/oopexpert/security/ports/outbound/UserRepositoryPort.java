@@ -12,6 +12,7 @@ import java.util.Optional;
 
 public interface UserRepositoryPort {
 
+    /** Resolves a subject to the canonical instance in this repository's current object graph. */
     Optional<AbstractUser> findById(SubjectId subjectId);
 
     Optional<User> findUserById(UserId userId);
@@ -24,8 +25,10 @@ public interface UserRepositoryPort {
 
     List<User> findAllUsers();
 
+    /** Liefert nur aktive Gruppen; Mitgliederbeziehungen sind als Entity-Beziehungen zu erhalten. */
     List<Group> findAllGroups();
 
+    /** Persists the subject while preserving canonical group-member references. */
     void save(AbstractUser subject);
 
     void delete(AbstractUser subject);

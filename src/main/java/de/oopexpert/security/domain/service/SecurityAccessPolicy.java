@@ -8,6 +8,7 @@ import de.oopexpert.security.domain.model.Role;
 import de.oopexpert.security.domain.model.SecurityAction;
 import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.SecurityRights;
+import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.exception.PrivilegeEscalationException;
 import de.oopexpert.security.domain.model.exception.SystemObjectProtectedException;
@@ -145,6 +146,25 @@ public final class SecurityAccessPolicy {
         Objects.requireNonNull(role, "role must not be null");
         if (SecurityRights.isSystemRole(role.getName())) {
             throw new SystemObjectProtectedException(role.getName());
+        }
+    }
+
+    public void assertRoleRenamable(Role role, String newName) {
+        Objects.requireNonNull(role, "role must not be null");
+        Objects.requireNonNull(newName, "newName must not be null");
+        if (SecurityRights.isSystemRole(role.getName()) && !role.getName().equals(newName)) {
+            throw new SystemObjectProtectedException(role.getName());
+        }
+    }
+
+    public void assertRoleDeletable(Role role) {
+        assertRoleModifiable(role);
+    }
+
+    public void assertRightModifiable(Right right) {
+        Objects.requireNonNull(right, "right must not be null");
+        if (SecurityRights.isSystemRight(right.getName())) {
+            throw new SystemObjectProtectedException(right.getName());
         }
     }
 

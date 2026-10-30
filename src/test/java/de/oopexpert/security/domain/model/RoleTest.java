@@ -112,18 +112,18 @@ class RoleTest {
     @Test
     void rightNameIsLimitedTo100Characters() {
         assertEquals(100, right(1, "a".repeat(100)).getName().length());
-        assertThrows(IllegalArgumentException.class, () -> right(1, "a".repeat(101)));
+        assertThrows(DomainInvariantException.class, () -> right(1, "a".repeat(101)));
     }
 
     @Test
     void rejectsNonPositiveId() {
-        assertThrows(IllegalArgumentException.class, () -> right(0, "READ"));
-        assertThrows(IllegalArgumentException.class, () -> role(-1, "Reader"));
+        assertThrows(DomainInvariantException.class, () -> right(0, "READ"));
+        assertThrows(DomainInvariantException.class, () -> role(-1, "Reader"));
     }
 
     @Test
     void rejectsBlankName() {
-        assertThrows(IllegalArgumentException.class, () -> right(1, " "));
-        assertThrows(IllegalArgumentException.class, () -> role(1, null));
+        assertThrows(DomainInvariantException.class, () -> right(1, " "));
+        assertThrows(NullPointerException.class, () -> role(1, null));
     }
 }

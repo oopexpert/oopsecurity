@@ -5,9 +5,12 @@ import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionReposi
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
+import de.oopexpert.security.adapters.outbound.inmemory.SecuredObjectResolverRouter;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySession;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUserRepository;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUnitOfWork;
 import de.oopexpert.security.adapters.outbound.inmemory.Pbkdf2PasswordHasher;
+import de.oopexpert.security.adapters.outbound.postgres.PostgresSecurityStore;
 import de.oopexpert.security.adapters.outbound.system.SystemClock;
 import de.oopexpert.security.adapters.outbound.system.SystemLoggerAudit;
 import de.oopexpert.security.application.AccessGuard;
@@ -23,21 +26,45 @@ import de.oopexpert.security.domain.service.SecurityAccessPolicy;
 import de.oopexpert.security.domain.service.SubjectHierarchyResolver;
 import de.oopexpert.security.domain.service.UserValidation;
 import de.oopexpert.security.ports.inbound.SecurityUseCase;
+import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
+import de.oopexpert.security.ports.outbound.BusinessObjectResolverPort;
+import de.oopexpert.security.ports.outbound.IdGeneratorPort;
+import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
+import de.oopexpert.security.ports.outbound.RightRepositoryPort;
+import de.oopexpert.security.ports.outbound.SecuredObjectResolverPort;
+import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
+import de.oopexpert.security.ports.outbound.UserRepositoryPort;
 
 import java.security.SecureRandom;
 import java.util.Optional;
+import javax.sql.DataSource;
 
 public final class SecurityAssembly {
 
     private final SecurityUseCase useCase;
     private final SecuredObjectId rootTarget;
     private final String initialAdminPassword;
+    private final PostgresSecurityStore sessionTokens;
+    private final InMemorySession session;
+    private final DataSource dataSource;
+    private final BusinessObjectResolverPort businessObjectResolver;
 
-    private SecurityAssembly(SecurityUseCase useCase, SecuredObjectId rootTarget, String initialAdminPassword) {
+    private SecurityAssembly(
+            SecurityUseCase useCase,
+            SecuredObjectId rootTarget,
+            String initialAdminPassword,
+            PostgresSecurityStore sessionTokens,
+            InMemorySession session,
+            DataSource dataSource,
+            BusinessObjectResolverPort businessObjectResolver) {
         this.useCase = useCase;
         this.rootTarget = rootTarget;
+        this.sessionTokens = sessionTokens;
+        this.session = session;
         this.initialAdminPassword = initialAdminPassword;
+        this.dataSource = dataSource;
+        this.businessObjectResolver = businessObjectResolver;
     }
 
     public static SecurityAssembly create() {
@@ -45,19 +72,47 @@ public final class SecurityAssembly {
     }
 
     public static SecurityAssembly create(SecurityConfig config) {
-        InMemorySecurityDatabase database = new InMemorySecurityDatabase();
-        InMemoryUserRepository userRepository = new InMemoryUserRepository(database);
-        InMemoryRightRepository rightRepository = new InMemoryRightRepository(database);
-        InMemoryPermissionRepository permissionRepository = new InMemoryPermissionRepository(database);
-        InMemorySecuredObjectRegistry securedObjectRegistry = new InMemorySecuredObjectRegistry();
-        InMemoryIdGenerator idGenerator = new InMemoryIdGenerator(database);
+        return create(config, new SystemLoggerAudit());
+    }
+
+    public static SecurityAssembly create(SecurityConfig config, AuditPort audit) {
+        BusinessObjectResolverPort businessObjectResolver = config.businessObjectResolver() != null
+                ? config.businessObjectResolver()
+                : securedObjectId -> Optional.empty();
+        UserRepositoryPort userRepository;
+        RightRepositoryPort rightRepository;
+        PermissionRepositoryPort permissionRepository;
+        SecuredObjectResolverPort securedObjectResolver;
+        IdGeneratorPort idGenerator;
+        UnitOfWorkPort unitOfWork;
         InMemorySession session = new InMemorySession();
+        PostgresSecurityStore postgresStore = null;
+        DataSource dataSource = config.dataSource();
+        if (dataSource == null) {
+            InMemorySecurityDatabase database = new InMemorySecurityDatabase();
+            InMemoryUserRepository inMemoryUsers = new InMemoryUserRepository(database);
+            InMemoryRightRepository inMemoryRights = new InMemoryRightRepository(database);
+            InMemoryPermissionRepository inMemoryPermissions = new InMemoryPermissionRepository(database);
+            InMemorySecuredObjectRegistry internalRegistry = new InMemorySecuredObjectRegistry();
+            userRepository = inMemoryUsers;
+            rightRepository = inMemoryRights;
+            permissionRepository = inMemoryPermissions;
+            securedObjectResolver = new SecuredObjectResolverRouter(internalRegistry, businessObjectResolver);
+            idGenerator = new InMemoryIdGenerator(database);
+            unitOfWork = new InMemoryUnitOfWork(database, internalRegistry);
+        } else {
+            postgresStore = new PostgresSecurityStore(dataSource, businessObjectResolver, session);
+            userRepository = postgresStore;
+            rightRepository = postgresStore;
+            permissionRepository = postgresStore;
+            securedObjectResolver = postgresStore;
+            idGenerator = postgresStore;
+            unitOfWork = postgresStore;
+        }
         PasswordHasherPort passwordHasher = config.passwordHasher() != null
                 ? config.passwordHasher()
                 : new Pbkdf2PasswordHasher();
         SystemClock clock = new SystemClock();
-        SystemLoggerAudit audit = new SystemLoggerAudit();
-
         SubjectHierarchyResolver subjectHierarchyResolver = new SubjectHierarchyResolver();
         RightHierarchyResolver rightHierarchyResolver = new RightHierarchyResolver();
         AuthorizationPolicy authorizationPolicy = new AuthorizationPolicy(
@@ -72,7 +127,9 @@ public final class SecurityAssembly {
         SecurityAccessPolicy accessPolicy = new SecurityAccessPolicy(authorizationPolicy, administrationPolicy);
 
         SecuritySystem system = new SecuritySystem();
-        securedObjectRegistry.register(system);
+        if (securedObjectResolver.resolve(system.securedObjectId()).isEmpty()) {
+            securedObjectResolver.register(system);
+        }
         SecuredObjectId rootTarget = system.securedObjectId();
 
         AccessGuard guard = new AccessGuard(
@@ -87,7 +144,7 @@ public final class SecurityAssembly {
                 userRepository,
                 rightRepository,
                 permissionRepository,
-                securedObjectRegistry,
+                securedObjectResolver,
                 passwordHasher,
                 idGenerator,
                 session,
@@ -99,7 +156,8 @@ public final class SecurityAssembly {
                 guard,
                 accessPolicy,
                 audit,
-                clock);
+                clock,
+                unitOfWork);
 
         String password = config.initialAdminPassword() != null
                 ? config.initialAdminPassword()
@@ -109,10 +167,12 @@ public final class SecurityAssembly {
                 rightRepository,
                 permissionRepository,
                 passwordHasher,
-                idGenerator);
+                idGenerator,
+                unitOfWork);
         boolean adminCreated = seeder.seed(rootTarget, password);
 
-        return new SecurityAssembly(applicationService, rootTarget, adminCreated ? password : null);
+        return new SecurityAssembly(applicationService, rootTarget, adminCreated ? password : null,
+                postgresStore, session, dataSource, businessObjectResolver);
     }
 
     private static String generatePassword() {
@@ -139,5 +199,43 @@ public final class SecurityAssembly {
      */
     public Optional<String> initialAdminPassword() {
         return Optional.ofNullable(initialAdminPassword);
+    }
+
+    public Optional<de.oopexpert.security.ports.outbound.SessionTokenPort> sessionTokens() {
+        return Optional.ofNullable(sessionTokens)
+                .map(tokens -> tokens);
+    }
+
+    public void logoutSessionToken(String token) {
+        if (sessionTokens == null) {
+            throw new IllegalStateException("CLI session tokens require PostgreSQL storage");
+        }
+        sessionTokens.revoke(token);
+    }
+
+    public void logoutSessionToken() {
+        if (sessionTokens == null) {
+            throw new IllegalStateException("CLI session tokens require PostgreSQL storage");
+        }
+        sessionTokens.currentToken().ifPresent(sessionTokens::revoke);
+        session.clear();
+    }
+
+    public boolean authenticateSessionToken(String token) {
+        return sessionTokens != null && sessionTokens.authenticate(token);
+    }
+
+    public SecurityAssembly withAuthenticatedSession(String token) {
+        if (sessionTokens == null || !sessionTokens.authenticate(token)) {
+            throw new IllegalStateException("Session-Token ist ungueltig oder abgelaufen");
+        }
+        return this;
+    }
+
+    public void revokeSessionToken(String token) {
+        if (sessionTokens == null) {
+            throw new IllegalStateException("CLI session tokens require PostgreSQL storage");
+        }
+        sessionTokens.revoke(token);
     }
 }
