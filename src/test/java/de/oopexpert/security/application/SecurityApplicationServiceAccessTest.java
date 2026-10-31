@@ -139,6 +139,20 @@ class SecurityApplicationServiceAccessTest {
     }
 
     @Test
+    void userAndGroupHandlersCheckAccessBeforeReadingCommandContents() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.USER_CREATE), any());
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.GROUP_CREATE), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.createUser(new CreateUserCommand(null, null)));
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.createGroup(new CreateGroupCommand(null)));
+
+        verifyNoInteractions(h.userRepository, h.userValidation, h.idGenerator, h.passwordHasher);
+    }
+
+    @Test
     void renameGroupRequiresGroupUpdate() {
         ServiceHarness h = new ServiceHarness();
         doThrow(denied()).when(h.guard).require(eq(SecurityAction.GROUP_UPDATE), any());
