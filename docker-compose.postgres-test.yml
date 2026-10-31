@@ -1,15 +1,15 @@
 services:
   postgres:
-    image: postgres:17-alpine
-    container_name: security-postgres-test
+    image: postgres:18-alpine
+    container_name: security-postgres-test-v18
     environment:
       POSTGRES_DB: security_it
       POSTGRES_USER: security
       POSTGRES_PASSWORD: security-local-test
     ports:
-      - "55432:5432"
+      - "55433:5432"
     volumes:
-      - security-postgres-test-data:/var/lib/postgresql/data
+      - security-postgres-test-data-v18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U security -d security_it"]
       interval: 2s
@@ -17,4 +17,5 @@ services:
       retries: 20
 
 volumes:
-  security-postgres-test-data:
+  security-postgres-test-data-v18:
+    name: security-postgres-test-data-v18

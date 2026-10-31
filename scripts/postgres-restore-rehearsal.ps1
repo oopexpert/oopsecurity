@@ -20,15 +20,15 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw 'Docker wurde nicht gefunden.'
 }
 
-$containerInfo = docker inspect --format '{{.Config.Image}}|{{.State.Running}}|{{json .NetworkSettings.Ports}}' security-postgres-test 2>$null
+$containerInfo = docker inspect --format '{{.Config.Image}}|{{.State.Running}}|{{json .NetworkSettings.Ports}}' security-postgres-test-v18 2>$null
 if ($LASTEXITCODE -eq 0) {
-    if (-not $containerInfo.StartsWith('postgres:17-alpine|true|') -or -not $containerInfo.Contains('55432')) {
-        throw 'Der vorhandene Container security-postgres-test entspricht nicht der lokalen PostgreSQL-17-Testinstanz.'
+    if (-not $containerInfo.StartsWith('postgres:18-alpine|true|') -or -not $containerInfo.Contains('55433')) {
+        throw 'Der vorhandene Container security-postgres-test-v18 entspricht nicht der lokalen PostgreSQL-18-Testinstanz.'
     }
 } else {
     docker compose -f $composeFile up -d
     if ($LASTEXITCODE -ne 0) {
-        throw 'Die lokale PostgreSQL-17-Testinstanz konnte nicht gestartet werden.'
+        throw 'Die lokale PostgreSQL-18-Testinstanz konnte nicht gestartet werden.'
     }
 }
 

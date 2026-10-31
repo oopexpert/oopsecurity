@@ -1,6 +1,6 @@
 # AGENTS.md (Projekt `security`)
 
-Java-17-Bibliothek fuer Benutzer-, Gruppen-, Rollen- und Rechteverwaltung mit interaktiver CLI. Maven-Koordinaten: `de.oopexpert.security:security:0.0.1-SNAPSHOT`. Basis-Package: `de.oopexpert.security`.
+Java-17-Bibliothek fuer Benutzer-, Gruppen-, Rollen- und Rechteverwaltung mit interaktiver CLI. Maven-Koordinaten: `de.oopexpert.security:security`; die Version folgt dem Release im Root-`pom.xml`. Basis-Package: `de.oopexpert.security`.
 
 ## Harte Randbedingungen
 - Keine Runtime-Dependencies (nur JDK-Klassen). Test-Dependencies nur mit `<scope>test</scope>`: JUnit 5 (`junit-jupiter`) und Mockito (`mockito-junit-jupiter`).
@@ -17,6 +17,7 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
 | Jar bauen | `mvn package` |
 | Tests kompilieren | `mvn test-compile` |
 | Tests ausfuehren | `mvn test` |
+| PostgreSQL-18-Integrationstests | `mvn -Dsecurity.postgres.tests=true -Dtest=PostgresSecurityIntegrationTest,PostgresCliProcessIntegrationTest test` |
 | Interaktive CLI | `java -cp target\classes de.oopexpert.security.bootstrap.SecurityBootstrap` |
 | Demo | `java -cp target\classes de.oopexpert.security.bootstrap.SecurityBootstrap demo` |
 

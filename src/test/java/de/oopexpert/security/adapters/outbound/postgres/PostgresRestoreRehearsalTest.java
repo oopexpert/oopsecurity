@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit;
 class PostgresRestoreRehearsalTest {
 
     private static final String JDBC_URL = System.getenv().getOrDefault(
-            "SECURITY_POSTGRES_REHEARSAL_URL", "jdbc:postgresql://localhost:55432/security_it");
+            "SECURITY_POSTGRES_REHEARSAL_URL", "jdbc:postgresql://localhost:55433/security_it");
     private static final String JDBC_USER = System.getenv().getOrDefault("SECURITY_POSTGRES_USER", "security");
     private static final String JDBC_PASSWORD = System.getenv().getOrDefault(
             "SECURITY_POSTGRES_PASSWORD", "security-local-test");
@@ -43,7 +43,7 @@ class PostgresRestoreRehearsalTest {
     private static final String USER_PASSWORD = "rehearsal-user-password";
     private static final String RIGHT_NAME = "REHEARSAL_READ";
     private static final String CUSTOM_FORMAT = "custom";
-    private static final String CONTAINER = "security-postgres-test";
+    private static final String CONTAINER = "security-postgres-test-v18";
 
     @Test
     void restoresSyntheticBackupAndInvalidatesBackedUpCliToken() throws Exception {
@@ -151,8 +151,8 @@ class PostgresRestoreRehearsalTest {
         if (!"localhost".equalsIgnoreCase(host) && !"127.0.0.1".equals(host) && !"::1".equals(host)) {
             throw new IllegalStateException("Restore rehearsal accepts only localhost PostgreSQL");
         }
-        if (port != 55432) {
-            throw new IllegalStateException("Restore rehearsal accepts only the local test Compose port 55432");
+        if (port != 55433) {
+            throw new IllegalStateException("Restore rehearsal accepts only the local test Compose port 55433");
         }
         verifyComposeContainer();
         // Verify server identity and its fixed test database before any create/drop command is possible.
@@ -166,7 +166,7 @@ class PostgresRestoreRehearsalTest {
                 database = result.getString(1);
                 int serverPort = result.getInt(2);
                 String version = result.getString(3);
-                if (!"security_it".equals(database) || serverPort != 5432 || !version.startsWith("PostgreSQL 17")) {
+                if (!"security_it".equals(database) || serverPort != 5432 || !version.startsWith("PostgreSQL 18")) {
                     throw new IllegalStateException("Connected server is not the expected local test Compose instance");
                 }
             }
@@ -194,7 +194,7 @@ class PostgresRestoreRehearsalTest {
     }
 
     private static String databaseUrl(String database) {
-        return "jdbc:postgresql://localhost:55432/" + database;
+        return "jdbc:postgresql://localhost:55433/" + database;
     }
 
     private static int readSchemaVersion(String database) throws Exception {
@@ -233,9 +233,9 @@ class PostgresRestoreRehearsalTest {
     private static void verifyComposeContainer() throws Exception {
         ProcessResult inspection = runDockerCapture("inspect", "--format",
                 "{{.Config.Image}}|{{.State.Running}}|{{json .NetworkSettings.Ports}}", CONTAINER);
-        if (!inspection.output().startsWith("postgres:17-alpine|true|")
-                || !inspection.output().contains("55432")) {
-            throw new IllegalStateException("Expected running postgres:17-alpine test container on port 55432");
+        if (!inspection.output().startsWith("postgres:18-alpine|true|")
+                || !inspection.output().contains("55433")) {
+            throw new IllegalStateException("Expected running postgres:18-alpine test container on port 55433");
         }
     }
 

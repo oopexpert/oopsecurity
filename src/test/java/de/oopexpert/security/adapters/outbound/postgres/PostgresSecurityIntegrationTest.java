@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class PostgresSecurityIntegrationTest {
 
     private static final String JDBC_URL = System.getenv().getOrDefault(
-            "SECURITY_POSTGRES_URL", "jdbc:postgresql://localhost:55432/security_it");
+            "SECURITY_POSTGRES_URL", "jdbc:postgresql://localhost:55433/security_it");
     private static final String JDBC_USER = System.getenv().getOrDefault("SECURITY_POSTGRES_USER", "security");
     private static final String JDBC_PASSWORD = System.getenv().getOrDefault(
             "SECURITY_POSTGRES_PASSWORD", "security-local-test");

@@ -1,22 +1,29 @@
 # security
 
-Java-17-Bibliothek zur Verwaltung von Benutzern, Gruppen, Rollen und Rechten, inklusive interaktiver Kommandozeile (CLI).
+`security` ist eine einbettbare Java-17-Bibliothek fuer selbstgehostete Benutzer-, Gruppen-, Rollen- und objektbezogene Rechteverwaltung. Die interaktive CLI dient als Verwaltungs- und Diagnosewerkzeug. Das Projekt ist kein Identity Provider, kein SSO-Dienst und keine gehostete Plattform.
 
 ## Release-Hinweise
 
+Releases verwenden Conventional Commits (`fix`, `feat`, `feat!`/`BREAKING CHANGE`). `fix` erzeugt Patch-, `feat` Minor- und Breaking-Change-Commits Major-Releases; `docs`, `test`, `ci`, `chore` und `refactor` erzeugen standardmaessig keinen Release.
+
+Der initiale 1.0.0-Release wird in zwei manuellen Release-Please-Laeufen vorbereitet:
+
+1. Workflow **Release Please** auf `main` starten. Der erste Lauf erstellt den Release-PR fuer `1.0.0`.
+2. Workflow **Verify** manuell mit der Release-Branch als `ref` starten und die Standard-, PostgreSQL-18- und Restore-Tests pruefen.
+3. Release-PR pruefen und mergen.
+4. Workflow **Release Please** erneut auf `main` starten. release-please erkennt den gemergten Release-PR, erstellt Draft-Release und Tag. Der wiederverwendbare Tag-Workflow testet den Tag erneut, haengt das JAR an und publiziert das Release nur bei Erfolg.
+5. Nach erfolgreicher 1.0.0-Veroeffentlichung die einmaligen Werte `release-as` und `bootstrap-sha` aus `release-please-config.json` entfernen und committen. Folgeversionen werden danach aus Conventional Commits berechnet.
+
+Die Distribution erfolgt als JAR im GitHub Release, nicht ueber Maven Central.
+
 ### Unreleased
 
-- PostgreSQL-Schema-Version 4 wird beim Start auf erwartete Typen, Laengen und Constraints geprueft. Gueltige Version-1- bis Version-3-Schemata werden transaktional migriert; fehlerhafte, unversionierte oder nicht unterstuetzte `sec_*`-Schemata werden ohne automatische Reparatur abgelehnt. Vor dem Upgrade Backup anlegen und fuer unversionierte Bestaende manuelle Migration oder Neuaufsetzung planen.
-- Administratoren koennen mit `revoke-user-sessions <userId>` alle CLI-Sitzungstoken eines Benutzers widerrufen. Tokenzeilen werden sofort entfernt; bereits laufende Thread-lokale Operationen werden nicht unterbrochen.
-- `SecurityUseCase.login`/`currentLogin` und `getPermittedSecuredObjects` geben `LoginSessionView` bzw. `SecuredObjectView` statt Domain-Objekten zurueck. Consumer, die die bisherigen konkreten Domain-Rueckgabetypen verwendeten, muessen ihre Aufrufer anpassen und neu kompilieren. Diese Aenderung erfolgt in der Vor-1.0-Entwicklung.
-
-- Keine externen Abhaengigkeiten (nur JDK)
-- Hexagonale Architektur (Ports and Adapters)
-- Passwoerter werden ausschliesslich gehasht gespeichert (PBKDF2, 600.000 Iterationen, automatischer Rehash beim Login)
-- Selbstabsicherung: Die Verwaltung schuetzt sich mit dem eigenen Rechtemodell (siehe unten)
-- Maven-Koordinaten: `de.oopexpert.security:security:0.0.1-SNAPSHOT`
+- PostgreSQL-Schema-Version 4 prueft beim Start erwartete Typen, Laengen und Constraints. Versionen 1 bis 3 werden transaktional migriert; unversionierte oder unbekannte `sec_*`-Schemata werden ohne automatische Reparatur abgelehnt.
+- Admins koennen mit `revoke-user-sessions <userId>` alle CLI-Sitzungstoken eines Benutzers widerrufen.
 
 ## Funktionen
+
+Artefakt: `de.oopexpert.security:security` mit der Version des jeweiligen GitHub Release-Tags; JAR-Download am Release.
 
 - **Benutzer**: anlegen, aendern, loeschen, abfragen
 - **Gruppen**: anlegen, umbenennen, soft-deaktivieren und Mitglieder (Benutzer oder andere Gruppen) hinzufuegen/entfernen
@@ -24,7 +31,7 @@ Java-17-Bibliothek zur Verwaltung von Benutzern, Gruppen, Rollen und Rechten, in
 - **Berechtigungen**: Rollen oder Rechte an Benutzer oder Gruppen auf einem geschuetzten Objekt vergeben und entziehen
 - **Pruefung**: direkte und effektive Berechtigungen (inkl. Vererbung ueber Gruppen- und Rollenhierarchien)
 - **Anmeldung**: Login, Logout, aktuelle Sitzung und Passwortwechsel (`changeOwnPassword`)
-- **CLI-Sitzungen**: Administratoren koennen mit `revoke-user-sessions <userId>` alle CLI-Token eines Benutzers widerrufen.
+- **CLI-Sitzungen**: Administratoren koennen mit `revoke-user-sessions <userId>` alle CLI-Sitzungstoken eines Benutzers widerrufen.
 - **Anmeldeschutz**: Nach fuenf fehlgeschlagenen Versuchen innerhalb von 15 Minuten wird ein Konto fuer 15 Minuten gesperrt; Werte sind ueber `SecurityConfig` anpassbar.
 - **Administrator-Schutz**: Der letzte Administrator kann weder geloescht werden noch sein Admin-Recht verlieren (auch nicht durch Gruppen- oder Rollenaenderungen)
 - **Selbstabsicherung**: Jede Verwaltungsoperation prueft Anmeldung und Recht; Entscheidungen und Logins werden protokolliert (`System.Logger` `de.oopexpert.security.audit`)
@@ -59,7 +66,7 @@ Jeder Befehlsname kann als einmaliger Betriebssystem-Aufruf verwendet werden. `-
 set SECURITY_POSTGRES_DRIVER=C:\tools\postgresql.jar
 set SECURITY_POSTGRES_USER=security
 set SECURITY_POSTGRES_PASSWORD=your-local-password
-security.cmd --json config set-context local jdbc:postgresql://localhost:55432/security
+security.cmd --json config set-context local jdbc:postgresql://localhost:55433/security_it
 security.cmd --json config current-context
 security.cmd --json users
 ```
@@ -135,8 +142,6 @@ boolean permitted = useCase.hasPermission(
 
 Der Use Case liefert unveraenderliche Views (`UserView`, `GroupView`, `RoleView`, `RightView`, `PermissionView`, `LoginSessionView`, `SecuredObjectView`). Passwoerter werden nur als Eingaben angenommen; Passwort-Hashes und veraenderliche Domain-Objekte werden nicht zurueckgegeben. `getPermittedSecuredObjects` liefert stabile `SecuredObjectView`-IDs; die Consumer-Anwendung laedt die zugehoerigen Business-Objekte aus ihrem eigenen Repository. Die oeffentlichen Signaturen verwenden ausserdem typisierte IDs und `SecuredObject` als Zieltyp; diese benoetigten Typen liegen im Package `domain.model` und gehoeren damit ebenfalls zur Consumer-API. Die Sitzung gilt je Thread (`ThreadLocal`), weshalb die Bibliothek damit keinen verteilten Web-Session-Dienst bereitstellt.
 
-Die Rueckgaben von `login`/`currentLogin` und `getPermittedSecuredObjects` sind `LoginSessionView` bzw. `SecuredObjectView`. Diese Werte ersetzen die vorherigen Domain-Rueckgabetypen und sind fuer Consumer, die diese konkreten Rueckgabetypen verwendet haben, eine inkompatible API-Aenderung. Die Bibliothek ist derzeit `0.0.1-SNAPSHOT` und vor Version 1.0; es besteht keine Zusage binaerer oder quelltextlicher Kompatibilitaet. Bei Releases muessen inkompatible Aenderungen in den Release-Hinweisen benannt werden; Consumer muessen gegen die neue Version neu kompilieren und gegebenenfalls Rueckgabetypen anpassen.
-
 Gruppen koennen selbst Permission-Ziele sein. Eine GroupMaintainer-Permission wird auf der konkreten Gruppe vergeben, z. B. als `new SecuredObjectId(team.id().value(), Group.class.getName())`; dadurch gilt sie nur fuer diese Gruppe. Der Group-Maintainer benoetigt passende `GROUP_MEMBER_ADD`, `GROUP_MEMBER_REMOVE` bzw. `GROUP_READ`-Rechte fuer die jeweilige Gruppe.
 
 Fuer eigene Business-Objekte implementiert die nutzende Anwendung `BusinessObjectResolverPort` und liefert dort die kanonische Live-Instanz fuer eine stabile `SecuredObjectId`. Ein Objekt muss dem Security-System pro Prozessstart als Berechtigungsziel registriert werden; der Resolver allein schaltet es nicht frei. Der Resolver ist zustandslos bzw. unabhaengig vom Security-Register und kann dieselbe Business-ID nach einem Assembly-Neustart erneut aufloesen:
@@ -177,13 +182,13 @@ Regeln:
 
 ## Tests
 
-Die Tests laufen mit JUnit 5 und Mockito (nur Test-Scope; zur Laufzeit gibt es keine Dependencies). Mit `-Dsecurity.postgres.tests=true` werden zusaetzlich die echten PostgreSQL-Integrationstests ausgefuehrt:
+Die Tests laufen mit JUnit 5 und Mockito (nur Test-Scope; zur Laufzeit gibt es keine Dependencies). Der Verify-Workflow prueft bei Pull Requests und auf `main` Standardtests, PostgreSQL-18-Integrationstests und den Restore-Rehearsal. Fuer einen manuellen Lauf auf einem Release-Please-PR die Branch im Eingabefeld `ref` angeben. Die Standard-Suite laeuft lokal mit:
 
 ```powershell
 mvn test
 ```
 
-Unit-Tests sind je Klasse isoliert (Ports und Policies per Mockito gemockt, keine geteilten Testdaten). `SecurityIntegrationTest` prueft die echte Verdrahtung ueber `SecurityAssembly` (mit schnellem Test-Hasher). `UseCaseProtectionTest` stellt per Reflection sicher, dass keine neue Use-Case-Methode ohne Login nutzbar ist. `InMemoryUnitOfWorkTest` prueft Commit und Rollback inklusive geteilter Domain-Objekte, Beziehungen, Registry und ID-Sequenzen.
+Unit-Tests sind je Klasse isoliert (Ports und Policies per Mockito gemockt, keine geteilten Testdaten). `SecurityIntegrationTest` prueft die echte Verdrahtung ueber `SecurityAssembly` (mit schnellem Test-Hasher). `UseCaseProtectionTest` stellt per Reflection sicher, dass keine neue Use-Case-Methode ohne Login nutzbar ist. `InMemoryUnitOfWorkTest` prueft Commit und Rollback inklusive geteilter Domain-Objekte, Beziehungen, Registry und ID-Sequenzen. Die PostgreSQL-CI-Suite testet Persistenz, CLI-Prozessintegration und Restore-Rehearsal; der getaggte Release wird mit denselben Gates erneut geprueft.
 
 ## Architektur
 
@@ -213,29 +218,29 @@ SecurityAssembly assembly = SecurityAssembly.create(SecurityConfig.defaults()
 
 `PostgresSecurityStore` verwaltet seine `sec_*`-Tabellen einschliesslich `sec_cli_sessions`, Login-Fehlversuchen, Sperren, Audit-Ereignissen und Versionsmarker `sec_schema_version`. Eine leere, kollisionsfreie PostgreSQL-Datenbank wird mit Schema-Version 4 initialisiert. Gueltige Schemas der Versionen 1 bis 3 werden unter dem Advisory-Lock transaktional migriert; Version 3 fuegt einen Index auf `sec_cli_sessions.user_id` fuer den gezielten Widerruf von Benutzersitzungen hinzu, Version 4 die Tabelle `sec_audit_events`. Bei einem vorhandenen Schema prueft der Adapter Tabellen und Spalten sowie die erwarteten PostgreSQL-Typen und -Laengen, `NOT NULL`-Eigenschaften, Primaerschluessel und den Singleton-Check des Versionsmarkers. Ein Schema, das diese Struktur nicht erfuellt, ein vorhandener `sec_*`-Bestand ohne Versionsmarker sowie unbekannte oder nicht unterstuetzte Versionen werden abgelehnt; bei dieser Ablehnung werden vorhandene Tabellen und Daten nicht repariert oder veraendert. Es gibt keine automatische Uebernahme unversionierter Bestaende. Schema-Initialisierung und Migration laufen in einer Transaktion; parallele Starter werden serialisiert.
 
-Vor einem Bibliotheks-Upgrade ist ein konsistentes Backup der vom Adapter verwalteten Tabellen einschliesslich Versionsmarker anzulegen. Mit PostgreSQL-Werkzeugen kann das z. B. als benannte Sicherung erfolgen (Verbindungsparameter ueber die ueblichen `PGHOST`/`PGUSER`/`PGDATABASE`-Variablen setzen): `pg_dump --format=custom --no-owner --no-acl --table='sec_*' --table=security_login_attempt_id_seq --file=security-before-upgrade.dump`. Die folgende ausfuehrbare Restore-Probe erzeugt synthetische Daten und temporäre Quell-/Restore-Datenbanken innerhalb der mitgelieferten lokalen PostgreSQL-17-Test-Compose-Instanz:
+Vor einem Bibliotheks-Upgrade ist ein konsistentes Backup der vom Adapter verwalteten Tabellen einschliesslich Versionsmarker anzulegen. Mit PostgreSQL-Werkzeugen kann das z. B. als benannte Sicherung erfolgen (Verbindungsparameter ueber die ueblichen `PGHOST`/`PGUSER`/`PGDATABASE`-Variablen setzen): `pg_dump --format=custom --no-owner --no-acl --table='sec_*' --table=security_login_attempt_id_seq --file=security-before-upgrade.dump`. Die folgende ausfuehrbare Restore-Probe erzeugt synthetische Daten und temporaere Quell-/Restore-Datenbanken innerhalb der mitgelieferten lokalen PostgreSQL-18-Test-Compose-Instanz:
 
 ```powershell
 scripts\postgres-restore-rehearsal.ps1
 ```
 
-Der Rehearsal führt ein echtes `pg_dump`/`pg_restore` aus, prüft Schema-Version 4, geladene Benutzer-/Berechtigungsdaten und einen Login-Pfad. Er weist außerdem nach, dass ein im Backup enthaltenes CLI-Token nach dem Restore-Cleanup nicht mehr gültig ist. Bei Erfolg erscheint `RESTORE_REHEARSAL_OK`; Fehler liefern einen nicht erfolgreichen Maven-Exitcode. Der Ablauf akzeptiert ausschließlich den lokalen Testcontainer `security-postgres-test` auf Host-Port 55432 mit PostgreSQL 17 und verbindet sich vor jeder Datenbankerstellung mit dessen festem Test-DB-Namen `security_it`. Er verwendet nicht `SECURITY_POSTGRES_URL` und löscht oder verändert weder `security_it` noch andere bestehende Datenbanken. Nur die pro Lauf neu erzeugten Datenbanken `restore_src_<zufall>` und `restore_dst_<zufall>` werden im `finally`-Pfad entfernt; Backup-Dateien werden ebenfalls bereinigt. Testpasswörter und Token werden nicht ausgegeben.
+Der Rehearsal fuehrt ein echtes `pg_dump`/`pg_restore` aus, prueft Schema-Version 4, geladene Benutzer-/Berechtigungsdaten und einen Login-Pfad. Er weist ausserdem nach, dass ein im Backup enthaltenes CLI-Token nach dem Restore-Cleanup nicht mehr gueltig ist. Bei Erfolg erscheint `RESTORE_REHEARSAL_OK`; Fehler liefern einen nicht erfolgreichen Maven-Exitcode. Der Ablauf akzeptiert ausschliesslich den lokalen Testcontainer `security-postgres-test-v18` auf Host-Port 55433 mit PostgreSQL 18 und verbindet sich vor jeder Datenbankerstellung mit dessen festem Test-DB-Namen `security_it`. Er verwendet nicht `SECURITY_POSTGRES_URL` und loescht oder veraendert weder `security_it` noch andere bestehende Datenbanken. Nur die pro Lauf neu erzeugten Datenbanken `restore_src_<zufall>` und `restore_dst_<zufall>` werden im `finally`-Pfad entfernt; Backup-Dateien werden ebenfalls bereinigt. Testpasswoerter und Token werden nicht ausgegeben.
+
+Der PostgreSQL-18-Testdienst verwendet Container `security-postgres-test-v18`, ein eigenes Docker-Volume und Host-Port 55433. Start: `docker compose -f docker-compose.postgres-test.yml up -d`.
 
 Diese Restore-Probe ist ein reproduzierbarer Nachweis des dokumentierten Ablaufs, kein Backup-Scheduler und kein Produktions-Backup. Die bestehende `PostgresSecurityIntegrationTest`-Suite leert vor jedem Fall das `public`-Schema der konfigurierten Testdatenbank und ist **nicht** Quelle oder Ziel der Restore-Probe. Ein abgebrochener Versions-Upgrade wird transaktional zurückgerollt. Für einen tatsächlichen Restore müssen Quell- und Zielbestand eine unterstützte Schema-Version enthalten; der Adapter repariert oder übernimmt keine unversionierten Altbestände. `sec_cli_sessions` enthält vertrauliche gehashte Tokens. Tokens aus einem Backup könnten zwischen Backup und Restore widerrufen worden sein und würden sonst wieder gültig: vor dem Wiederanlauf der Anwendung deshalb `DELETE FROM sec_cli_sessions;` ausführen. Externe Business-Objekte liegen außerhalb dieses Backups und müssen durch die einbettende Anwendung wiederhergestellt werden. Audit-Ausgaben gehören nicht zum PostgreSQL-Schema und werden nicht durch dessen Transaktionen zurückgerollt.
 
-Audit-Ereignisse werden ueber einen synchronen, internen `AuditEventPublisher` an Listener gesendet. Der PostgreSQL-Listener persistiert fachliche `SUCCESS`/`ALLOWED`-Ereignisse in derselben Unit of Work wie die Fachaenderung; ein Rollback nimmt beide zurueck. `DENIED`- und `FAILURE`-Ereignisse verwenden eine separate Datenbanktransaktion und ueberleben ein Rollback der Fachtransaktion. Das vorhandene `SystemLoggerAudit` bleibt ein unabhaengiger Listener. Die Persistenz liegt in `sec_audit_events` (Schema-Version 4); Audit-Zeilen enthalten Zeitpunkt, Principal, Aktion, Ziel und Ergebnis, jedoch keine Passwoerter oder Token-Geheimnisse. Audit- und Log-Zugriff sowie Aufbewahrung liegen in der Verantwortung des Datenbank-/Anwendungsbetreibers.
-
-Audit ist als synchrones Event-System ohne zusaetzliche Runtime-Abhaengigkeit umgesetzt. Ein Event-Publisher verteilt unveraenderliche Audit-Ereignisse an Logger und Persistenz-Listener. Erfolgs-/Zulassungsereignisse innerhalb einer Fachtransaktion werden gemeinsam mit den Fachdaten gespeichert und beim Rollback ebenfalls verworfen. Denials und Fehlschlaege werden unabhaengig persistiert; wenn sie waehrend einer offenen Fachtransaktion entstehen, werden sie bis nach Commit oder Rollback vorgemerkt. Die PostgreSQL-Audittabelle gehoert zum verwalteten Schema Version 4. Audit-Zeilen enthalten Zeitpunkt, Principal, Aktion, Ziel und Ergebnis; Passwoerter und Token-Geheimnisse werden nicht gespeichert. Audit-Abfragen und Aufbewahrung sind derzeit nicht Teil der Use-Case-API.
+Audit-Ereignisse werden ueber einen synchronen, internen `AuditEventPublisher` an Logger und Persistenz-Listener gesendet. Der PostgreSQL-Listener speichert fachliche `SUCCESS`/`ALLOWED`-Ereignisse in derselben Unit of Work wie die Fachaenderung; ein Rollback nimmt beide zurueck. `DENIED`- und `FAILURE`-Ereignisse werden unabhaengig persistiert und bei offener Fachtransaktion bis nach Commit oder Rollback vorgemerkt. Das `SystemLoggerAudit` bleibt ein unabhaengiger Listener. Die Tabelle `sec_audit_events` gehoert zum Schema Version 4. Audit-Zeilen enthalten Zeitpunkt, Principal, Aktion, Ziel und Ergebnis, jedoch keine Passwoerter oder Token-Geheimnisse. Audit-Abfragen sind nicht Teil der Use-Case-API; Zugriff und Aufbewahrung liegen in der Verantwortung des Datenbank-/Anwendungsbetreibers.
 
 Login-Sperren werden anhand der stabilen Benutzer-ID gezaehlt. Standardmaessig fuehren fuenf falsche Passwoerter in einem gleitenden 15-Minuten-Fenster zu 15 Minuten Sperre. `SecurityConfig.withLoginFailureThreshold(int)`, `withLoginFailureWindow(Duration)` und `withLoginLockoutDuration(Duration)` konfigurieren diese Werte. PostgreSQL-Assemblies teilen den Zustand ueber Tabellen; In-Memory-Zustand gilt fuer die Lebensdauer der Assembly. Unbekannte Benutzernamen werden nicht gespeichert, und unbekannte bzw. gesperrte Konten verwenden einen Dummy-Hash und dieselbe generische Login-Fehlermeldung. Die Sperre schuetzt pro Konto; die Bibliothek zaehlt keine Client-IP-Adressen.
 
-Lokale Testdatenbank mit `docker compose -f docker-compose.postgres-test.yml up -d` starten und die echte PostgreSQL-Integrationssuite mit folgendem PowerShell-Befehl ausfuehren:
+Die getrennte lokale PostgreSQL-18-Testinstanz mit `docker compose -f docker-compose.postgres-test.yml up -d` starten. Sie verwendet Container `security-postgres-test-v18`, Port 55433 und das Volume `security-postgres-test-data-v18`. Integrationstests und Restore-Rehearsal gemeinsam ausfuehren:
 
 ```powershell
-mvn -o '-Dsecurity.postgres.tests=true' '-Dtest=PostgresSecurityIntegrationTest' test
+mvn clean verify '-Dsecurity.postgres.tests=true' '-Dsecurity.postgres.restore.rehearsal=true'
 ```
 
-Die Integrationstests leeren vor jedem Fall das `public`-Schema der konfigurierten Testdatenbank; verwende dafuer ausschliesslich die mitgelieferte lokale Testdatenbank. URL, Benutzer und Passwort sind ueber `SECURITY_POSTGRES_URL`, `SECURITY_POSTGRES_USER` und `SECURITY_POSTGRES_PASSWORD` konfigurierbar. Der Restore-Rehearsal ist davon getrennt und verwendet `SECURITY_POSTGRES_REHEARSAL_URL` nicht als freie Ziel-URL; sein Sicherheitsbereich ist auf die Compose-Testinstanz festgelegt. Testcontainer mit `docker compose -f docker-compose.postgres-test.yml down` stoppen.
+Die Integrationstests leeren vor jedem Fall das `public`-Schema der konfigurierten Testdatenbank; verwende dafuer ausschliesslich die mitgelieferte lokale Testdatenbank. URL, Benutzer und Passwort sind ueber `SECURITY_POSTGRES_URL`, `SECURITY_POSTGRES_USER` und `SECURITY_POSTGRES_PASSWORD` konfigurierbar. Testcontainer mit `docker compose -f docker-compose.postgres-test.yml down` stoppen.
 
 Die In-Memory-Repositories bleiben die Referenz fuer die fachliche Semantik:
 
@@ -250,13 +255,13 @@ Weitere Backends koennen durch Implementierung der Repository-, `SecuredObjectRe
 
 ## Mitwirken
 
-Beitraege sind willkommen. Bitte dabei beachten:
+Beitraege sind willkommen. Fuer Merge-Requests muessen Standardtests und die PostgreSQL-18-Integrationstests bestehen. Bitte dabei beachten:
 
-- Keine externen Abhaengigkeiten hinzufuegen
+- Keine Runtime-Abhaengigkeiten hinzufuegen; Test-Abhaengigkeiten bleiben im Test-Scope.
 - Java-Level bleibt 17
 - Fuer neue Fachlogik Unit-Testfaelle in der passenden Testklasse ergaenzen
 - Die Architekturregeln (Abhaengigkeiten nur nach innen) einhalten
 
 ## Lizenz
 
-Noch nicht festgelegt.
+MIT; siehe [LICENSE](LICENSE).
