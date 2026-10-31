@@ -7,9 +7,6 @@ on:
         description: Tag name created by release-please
         required: true
         type: string
-    secrets:
-      GITHUB_TOKEN:
-        required: true
   push:
     tags:
       - "v*"
@@ -48,14 +45,14 @@ jobs:
       - name: Create draft GitHub Release if missing
         run: gh release view "${{ inputs.tag_name || github.ref_name }}" || gh release create "${{ inputs.tag_name || github.ref_name }}" --draft --title "${{ inputs.tag_name || github.ref_name }}" --notes-from-tag
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
 
       - name: Upload JAR to draft GitHub Release
         run: gh release upload "${{ inputs.tag_name || github.ref_name }}" target/*.jar --clobber
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
 
       - name: Publish verified GitHub Release
         run: gh release edit "${{ inputs.tag_name || github.ref_name }}" --draft=false --latest
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
