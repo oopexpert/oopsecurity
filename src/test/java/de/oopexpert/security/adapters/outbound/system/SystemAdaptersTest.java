@@ -34,7 +34,7 @@ class SystemAdaptersTest {
     void auditLogsAllowedEventsAsInfo() {
         System.Logger logger = mock(System.Logger.class);
 
-        new SystemLoggerAudit(logger).record(new AuditEvent(
+        new SystemLoggerAudit(logger).publish(new AuditEvent(
                 1L, "alice", "USER_CREATE", "root#1", AuditEvent.Outcome.ALLOWED));
 
         verify(logger).log(eq(System.Logger.Level.INFO), anyString(), any(Object[].class));
@@ -44,7 +44,7 @@ class SystemAdaptersTest {
     void auditLogsDeniedEventsAsWarning() {
         System.Logger logger = mock(System.Logger.class);
 
-        new SystemLoggerAudit(logger).record(new AuditEvent(
+        new SystemLoggerAudit(logger).publish(new AuditEvent(
                 1L, null, "LOGIN", null, AuditEvent.Outcome.FAILURE));
 
         verify(logger).log(eq(System.Logger.Level.WARNING), anyString(), any(Object[].class));
@@ -55,7 +55,7 @@ class SystemAdaptersTest {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
 
-        SystemLoggerAudit.json(output).record(new AuditEvent(
+        SystemLoggerAudit.json(output).publish(new AuditEvent(
                 7L, "alice\"admin", "USER_CREATE", "root#1", AuditEvent.Outcome.ALLOWED));
 
         String json = bytes.toString(StandardCharsets.UTF_8).trim();
@@ -70,7 +70,7 @@ class SystemAdaptersTest {
     void auditNeutralizesControlCharactersInPrincipal() {
         System.Logger logger = mock(System.Logger.class);
 
-        new SystemLoggerAudit(logger).record(new AuditEvent(
+        new SystemLoggerAudit(logger).publish(new AuditEvent(
                 1L, "evil\nuser", "LOGIN", null, AuditEvent.Outcome.FAILURE));
 
         ArgumentCaptor<Object[]> parameters = ArgumentCaptor.forClass(Object[].class);
@@ -83,7 +83,7 @@ class SystemAdaptersTest {
 
     @Test
     void auditRejectsNullEvent() {
-        assertThrows(NullPointerException.class, () -> new SystemLoggerAudit(mock(System.Logger.class)).record(null));
+        assertThrows(NullPointerException.class, () -> new SystemLoggerAudit(mock(System.Logger.class)).publish(null));
     }
 
     @Test

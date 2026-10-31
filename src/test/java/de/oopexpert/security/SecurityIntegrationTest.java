@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryIdGenerator;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryLoginAttemptTracker;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAuditEventStore;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
@@ -334,7 +335,8 @@ class SecurityIntegrationTest {
         FailingPermissionRepository permissions = new FailingPermissionRepository(database);
         InMemorySecuredObjectRegistry registry = new InMemorySecuredObjectRegistry();
         InMemoryIdGenerator ids = new InMemoryIdGenerator(database);
-        InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(database, registry);
+        InMemoryAuditEventStore auditEvents = new InMemoryAuditEventStore();
+        InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(database, registry, auditEvents);
         InMemorySession session = new InMemorySession();
         PasswordHasherPort hasher = new FastPasswordHasher();
         SystemClock clock = new SystemClock();

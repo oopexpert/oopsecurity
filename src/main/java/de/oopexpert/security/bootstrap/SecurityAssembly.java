@@ -6,6 +6,8 @@ import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryLoginAttemptTracker;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAuditEventStore;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAuditEventListener;
 import de.oopexpert.security.adapters.outbound.inmemory.SecuredObjectResolverRouter;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySession;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUserRepository;
@@ -17,6 +19,9 @@ import de.oopexpert.security.adapters.outbound.system.SystemLoggerAudit;
 import de.oopexpert.security.application.AccessGuard;
 import de.oopexpert.security.application.SecurityApplicationService;
 import de.oopexpert.security.application.SecuritySeeder;
+import de.oopexpert.security.application.AuditEventPublisher;
+import de.oopexpert.security.application.AuditEventListener;
+import de.oopexpert.security.application.AuditLogListener;
 import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.SecuritySystem;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
@@ -88,6 +93,7 @@ public final class SecurityAssembly {
         IdGeneratorPort idGenerator;
         UnitOfWorkPort unitOfWork;
         LoginAttemptTrackerPort loginAttempts;
+        InMemoryAuditEventStore inMemoryAudit = null;
         InMemorySession session = new InMemorySession();
         PostgresSecurityStore postgresStore = null;
         DataSource dataSource = config.dataSource();
@@ -102,8 +108,13 @@ public final class SecurityAssembly {
             permissionRepository = inMemoryPermissions;
             securedObjectResolver = new SecuredObjectResolverRouter(internalRegistry, businessObjectResolver);
             idGenerator = new InMemoryIdGenerator(database);
-            unitOfWork = new InMemoryUnitOfWork(database, internalRegistry);
             loginAttempts = new InMemoryLoginAttemptTracker();
+            inMemoryAudit = new InMemoryAuditEventStore();
+            unitOfWork = new InMemoryUnitOfWork(database, internalRegistry, inMemoryAudit);
+            audit = new AuditEventPublisher(
+                    java.util.List.of(
+                            new InMemoryAuditEventListener(unitOfWork),
+                            new AuditLogListener(audit)));
         } else {
             postgresStore = new PostgresSecurityStore(dataSource, businessObjectResolver, session);
             userRepository = postgresStore;
@@ -113,6 +124,10 @@ public final class SecurityAssembly {
             idGenerator = postgresStore;
             unitOfWork = postgresStore;
             loginAttempts = postgresStore;
+            audit = new AuditEventPublisher(
+                    java.util.List.of(
+                            new de.oopexpert.security.adapters.outbound.postgres.PostgresAuditEventListener(unitOfWork),
+                            new AuditLogListener(audit)));
         }
         PasswordHasherPort passwordHasher = config.passwordHasher() != null
                 ? config.passwordHasher()

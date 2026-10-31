@@ -183,7 +183,9 @@ class SecuritySeederTest {
         PasswordHasherPort hasher = mock(PasswordHasherPort.class);
         IdGeneratorPort ids = new InMemoryIdGenerator(database);
         InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(
-                database, new InMemorySecuredObjectRegistry());
+                database,
+                new InMemorySecuredObjectRegistry(),
+                new de.oopexpert.security.adapters.outbound.inmemory.InMemoryAuditEventStore());
         when(hasher.hash("initial-password")).thenReturn("test-hash");
         PermissionRepositoryPort failingPermissions = new PermissionRepositoryPort() {
             @Override
@@ -331,6 +333,19 @@ class SecuritySeederTest {
                 @Override
                 public <T> T execute(Supplier<T> work) {
                     return work.get();
+                }
+
+                @Override
+                public boolean isActive() {
+                    return false;
+                }
+
+                @Override
+                public void publishAudit(de.oopexpert.security.domain.model.AuditEvent event) {
+                }
+
+                @Override
+                public void publishAuditIndependently(de.oopexpert.security.domain.model.AuditEvent event) {
                 }
             };
             this.seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork);

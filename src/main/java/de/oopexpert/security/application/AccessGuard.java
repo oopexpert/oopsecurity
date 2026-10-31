@@ -171,11 +171,12 @@ public final class AccessGuard {
     }
 
     private void record(User user, SecurityAction action, SecuredObjectId target, AuditEvent.Outcome outcome) {
-        audit.record(new AuditEvent(
+        AuditEvent event = new AuditEvent(
                 clock.currentTimeMillis(),
                 user == null ? null : user.getName(),
                 action.name(),
                 target.typeId() + "#" + target.id(),
-                outcome));
+                outcome);
+        audit.publish(event);
     }
 }

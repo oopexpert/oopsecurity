@@ -36,7 +36,7 @@ class SecurityApplicationServiceSessionTest {
         verify(h.sessionTokens).revokeAllForUser(new UserId(7));
         verify(h.session, never()).clear();
         ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
-        verify(h.audit).record(event.capture());
+        verify(h.audit).publish(event.capture());
         assertEquals(AuditEvent.Outcome.SUCCESS, event.getValue().outcome());
         assertEquals("USER_CLI_SESSIONS_REVOKE", event.getValue().action());
         assertEquals("User#7; revokedCount=2", event.getValue().target());
@@ -52,7 +52,7 @@ class SecurityApplicationServiceSessionTest {
 
         verify(h.sessionTokens, never()).revokeAllForUser(new UserId(404));
         ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
-        verify(h.audit).record(event.capture());
+        verify(h.audit).publish(event.capture());
         assertEquals(AuditEvent.Outcome.FAILURE, event.getValue().outcome());
         assertEquals("User#404", event.getValue().target());
     }

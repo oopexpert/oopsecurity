@@ -20,6 +20,8 @@ import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
 import de.oopexpert.security.ports.outbound.BusinessObjectResolverPort;
+import de.oopexpert.security.application.AuditEventListener;
+import de.oopexpert.security.domain.model.AuditEvent;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
 import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
@@ -61,7 +63,7 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     private final SessionPort session;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final Base64.Encoder TOKEN_ENCODER = Base64.getUrlEncoder().withoutPadding();
-    private static final int SCHEMA_VERSION = 3;
+    private static final int SCHEMA_VERSION = 4;
     private static final long SCHEMA_LOCK_ID = 7_328_491_105_042_101L;
     private static final Map<String, List<String>> SCHEMA_COLUMNS = Map.ofEntries(
             Map.entry("sec_schema_version", List.of("singleton", "version")),
@@ -76,7 +78,8 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             Map.entry("sec_sequences", List.of("name", "sequence_value")),
             Map.entry("sec_cli_sessions", List.of("token_hash", "user_id", "expires_at")),
             Map.entry("sec_login_attempts", List.of("attempt_id", "user_id", "failed_at")),
-            Map.entry("sec_login_lockouts", List.of("user_id", "locked_until")));
+            Map.entry("sec_login_lockouts", List.of("user_id", "locked_until")),
+            Map.entry("sec_audit_events", List.of("event_id", "occurred_at", "principal", "action", "target", "outcome")));
     private static final Map<String, Map<String, String>> SCHEMA_COLUMN_TYPES = Map.ofEntries(
             Map.entry("sec_schema_version", types("singleton", "boolean", "version", "integer")),
             Map.entry("sec_users", types("id", "bigint", "name", "character varying(30)",
@@ -96,7 +99,10 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             Map.entry("sec_cli_sessions", types("token_hash", "character(64)", "user_id", "bigint",
                     "expires_at", "bigint")),
             Map.entry("sec_login_attempts", types("attempt_id", "bigint", "user_id", "bigint", "failed_at", "bigint")),
-            Map.entry("sec_login_lockouts", types("user_id", "bigint", "locked_until", "bigint")));
+            Map.entry("sec_login_lockouts", types("user_id", "bigint", "locked_until", "bigint")),
+            Map.entry("sec_audit_events", types("event_id", "bigint", "occurred_at", "bigint",
+                    "principal", "character varying(255)", "action", "character varying(100)",
+                    "target", "character varying(1024)", "outcome", "character varying(16)")));
     private static final Map<String, List<String>> SCHEMA_PRIMARY_KEYS = Map.ofEntries(
             Map.entry("sec_schema_version", List.of("singleton")),
             Map.entry("sec_users", List.of("id")),
@@ -110,7 +116,8 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             Map.entry("sec_sequences", List.of("name")),
             Map.entry("sec_cli_sessions", List.of("token_hash")),
             Map.entry("sec_login_attempts", List.of("attempt_id")),
-            Map.entry("sec_login_lockouts", List.of("user_id")));
+            Map.entry("sec_login_lockouts", List.of("user_id")),
+            Map.entry("sec_audit_events", List.of("event_id")));
 
     public PostgresSecurityStore(DataSource dataSource, BusinessObjectResolverPort businessObjects) {
         this(dataSource, businessObjects, null, true);
@@ -159,7 +166,7 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
                             + " (supported: 1-" + SCHEMA_VERSION + ")");
                 }
                 validateSchema(connection, existingTables, version);
-                while (version < SCHEMA_VERSION) {
+                while (version < 4) {
                     migrateSchema(connection, version);
                     version++;
                     validateSchema(connection, existingSchemaTables(connection), version);
@@ -200,6 +207,10 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
                         + "AND relation.relkind IN ('r', 'p', 'v', 'm', 'S')")) {
             while (result.next()) {
                 if (!"r".equals(result.getString("relkind"))) {
+                    if ("S".equals(result.getString("relkind"))
+                            && "sec_audit_events_event_id_seq".equals(result.getString("relname"))) {
+                        continue;
+                    }
                     throw new IllegalStateException("Unsupported PostgreSQL security schema object "
                             + result.getString("relname") + "; refusing to modify existing objects");
                 }
@@ -235,6 +246,7 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             statement.executeUpdate("CREATE TABLE sec_login_attempts (attempt_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, user_id BIGINT NOT NULL, failed_at BIGINT NOT NULL)");
             statement.executeUpdate("CREATE TABLE sec_login_lockouts (user_id BIGINT PRIMARY KEY, locked_until BIGINT NOT NULL)");
             statement.executeUpdate("CREATE INDEX sec_cli_sessions_user_id_idx ON sec_cli_sessions(user_id)");
+            statement.executeUpdate("CREATE TABLE sec_audit_events (event_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, occurred_at BIGINT NOT NULL, principal VARCHAR(255) NOT NULL, action VARCHAR(100) NOT NULL, target VARCHAR(1024) NOT NULL, outcome VARCHAR(16) NOT NULL)");
             statement.executeUpdate("CREATE TABLE sec_schema_version (singleton BOOLEAN PRIMARY KEY CHECK (singleton), version INTEGER NOT NULL)");
         }
         try (Statement statement = connection.createStatement()) {
@@ -255,21 +267,21 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     }
 
     private static void migrateSchema(Connection connection, int fromVersion) throws SQLException {
-        if (fromVersion != 1 && fromVersion != 2) {
+        if (fromVersion < 1 || fromVersion >= SCHEMA_VERSION) {
             throw new IllegalStateException("No PostgreSQL security schema migration from version " + fromVersion);
         }
-        if (fromVersion == 2) {
-            try (Statement statement = connection.createStatement()) {
-                statement.executeUpdate("CREATE INDEX sec_cli_sessions_user_id_idx ON sec_cli_sessions(user_id)");
-            }
-        } else {
-            try (Statement statement = connection.createStatement()) {
+        try (Statement statement = connection.createStatement()) {
+            if (fromVersion == 1) {
                 statement.executeUpdate("CREATE TABLE sec_login_attempts (attempt_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, user_id BIGINT NOT NULL, failed_at BIGINT NOT NULL)");
                 statement.executeUpdate("CREATE TABLE sec_login_lockouts (user_id BIGINT PRIMARY KEY, locked_until BIGINT NOT NULL)");
-            }
-            try (Statement statement = connection.createStatement()) {
                 statement.executeUpdate(
                         "ALTER SEQUENCE sec_login_attempts_attempt_id_seq RENAME TO security_login_attempt_id_seq");
+            }
+            if (fromVersion == 2) {
+                statement.executeUpdate("CREATE INDEX sec_cli_sessions_user_id_idx ON sec_cli_sessions(user_id)");
+            }
+            if (fromVersion == 3) {
+                statement.executeUpdate("CREATE TABLE sec_audit_events (event_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, occurred_at BIGINT NOT NULL, principal VARCHAR(255) NOT NULL, action VARCHAR(100) NOT NULL, target VARCHAR(1024) NOT NULL, outcome VARCHAR(16) NOT NULL)");
             }
         }
         try (PreparedStatement statement = connection.prepareStatement(
@@ -309,21 +321,39 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     }
 
     private static Map<String, List<String>> schemaColumns(int version) {
-        return version == 1 ? withoutLoginAttemptTables(SCHEMA_COLUMNS) : SCHEMA_COLUMNS;
+        Map<String, List<String>> columns = version < 2
+                ? withoutLoginAttemptTables(SCHEMA_COLUMNS)
+                : SCHEMA_COLUMNS;
+        return version < 4 ? withoutAuditTable(columns) : columns;
     }
 
     private static Map<String, Map<String, String>> schemaColumnTypes(int version) {
-        return version == 1 ? withoutLoginAttemptTables(SCHEMA_COLUMN_TYPES) : SCHEMA_COLUMN_TYPES;
+        Map<String, Map<String, String>> types = version < 2
+                ? withoutLoginAttemptTables(SCHEMA_COLUMN_TYPES)
+                : SCHEMA_COLUMN_TYPES;
+        return version < 4 ? withoutAuditTable(types) : types;
     }
 
     private static Map<String, List<String>> schemaPrimaryKeys(int version) {
-        return version == 1 ? withoutLoginAttemptTables(SCHEMA_PRIMARY_KEYS) : SCHEMA_PRIMARY_KEYS;
+        Map<String, List<String>> keys = version < 2
+                ? withoutLoginAttemptTables(SCHEMA_PRIMARY_KEYS)
+                : SCHEMA_PRIMARY_KEYS;
+        return version < 4 ? withoutAuditTable(keys) : keys;
     }
 
     private static <T> Map<String, T> withoutLoginAttemptTables(Map<String, T> source) {
         Map<String, T> result = new LinkedHashMap<>(source);
         result.remove("sec_login_attempts");
         result.remove("sec_login_lockouts");
+        if (result.containsKey("sec_audit_events")) {
+            result.remove("sec_audit_events");
+        }
+        return result;
+    }
+
+    private static <T> Map<String, T> withoutAuditTable(Map<String, T> source) {
+        Map<String, T> result = new LinkedHashMap<>(source);
+        result.remove("sec_audit_events");
         return result;
     }
 
@@ -462,25 +492,26 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
                 current.depth--;
             }
         }
+        T result = null;
+        Throwable failure = null;
+        Transaction outer = null;
         try (Connection connection = dataSource.getConnection()) {
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
-            Transaction outer = new Transaction(connection);
+            outer = new Transaction(connection);
             transaction.set(outer);
             try {
-                T result = work.get();
+                result = work.get();
                 if (outer.rollbackOnly) {
                     throw new IllegalStateException("JDBC transaction was marked rollback-only");
                 }
-                try {
-                    connection.commit();
-                } catch (SQLException commitFailure) {
-                    throw databaseFailure("Could not commit JDBC transaction", commitFailure);
-                }
-                return result;
-            } catch (RuntimeException | Error failure) {
-                rollback(connection, failure);
-                throw failure;
+                connection.commit();
+            } catch (SQLException transactionFailure) {
+                rollback(connection, transactionFailure);
+                throw transactionFailure;
+            } catch (RuntimeException | Error operationFailure) {
+                rollback(connection, operationFailure);
+                throw operationFailure;
             } finally {
                 transaction.remove();
                 try {
@@ -489,9 +520,123 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
                     // Closing the connection below releases it to its owning DataSource.
                 }
             }
-        } catch (SQLException failure) {
-            throw databaseFailure("Could not execute JDBC transaction", failure);
+        } catch (RuntimeException | Error operationFailure) {
+            failure = operationFailure;
+        } catch (SQLException connectionFailure) {
+            failure = databaseFailure("Could not execute JDBC transaction", connectionFailure);
         }
+        if (outer != null) {
+            try {
+                flushIndependentAuditEvents(outer);
+            } catch (RuntimeException | Error auditFailure) {
+                if (failure == null) {
+                    failure = auditFailure;
+                } else {
+                    failure.addSuppressed(auditFailure);
+                }
+            }
+        }
+        if (failure instanceof RuntimeException runtimeFailure) {
+            throw runtimeFailure;
+        }
+        if (failure instanceof Error errorFailure) {
+            throw errorFailure;
+        }
+        return result;
+    }
+
+    @Override
+    public boolean isActive() {
+        return transaction.get() != null;
+    }
+
+    @Override
+    public void publishAudit(AuditEvent event) {
+        Objects.requireNonNull(event, "event must not be null");
+        if (transaction.get() == null) {
+            throw new IllegalStateException("Transactional audit event requires an active JDBC transaction");
+        }
+        writeAuditEvent(event);
+    }
+
+    @Override
+    public void publishAuditIndependently(AuditEvent event) {
+        Objects.requireNonNull(event, "event must not be null");
+        Transaction current = transaction.get();
+        if (current != null) {
+            current.independentAuditEvents.add(event);
+            return;
+        }
+        persistIndependentAuditEvent(event);
+    }
+
+    private void flushIndependentAuditEvents(Transaction completedTransaction) {
+        RuntimeException failure = null;
+        for (AuditEvent event : completedTransaction.independentAuditEvents) {
+            try {
+                persistIndependentAuditEvent(event);
+            } catch (RuntimeException auditFailure) {
+                if (failure == null) {
+                    failure = auditFailure;
+                } else {
+                    failure.addSuppressed(auditFailure);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private void persistIndependentAuditEvent(AuditEvent event) {
+        try (Connection connection = dataSource.getConnection()) {
+            boolean previousAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                insertAuditEvent(connection, event);
+                connection.commit();
+            } catch (SQLException | RuntimeException | Error failure) {
+                rollback(connection, failure);
+                if (failure instanceof SQLException sqlFailure) {
+                    throw databaseFailure("Could not persist independent audit event", sqlFailure);
+                }
+                throw failure;
+            } finally {
+                try {
+                    connection.setAutoCommit(previousAutoCommit);
+                } catch (SQLException ignored) {
+                    // Closing the connection below releases it to its owning DataSource.
+                }
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("Could not persist independent audit event", failure);
+        }
+    }
+
+    private void writeAuditEvent(AuditEvent event) {
+        withConnection(connection -> {
+            insertAuditEvent(connection, event);
+            return null;
+        });
+    }
+
+    private static void insertAuditEvent(Connection connection, AuditEvent event) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO sec_audit_events(occurred_at, principal, action, target, outcome) VALUES (?, ?, ?, ?, ?)")) {
+            statement.setLong(1, event.timestamp());
+            statement.setString(2, bounded(Objects.requireNonNullElse(event.principal(), "-"), 255));
+            statement.setString(3, bounded(event.action(), 100));
+            statement.setString(4, bounded(Objects.requireNonNullElse(event.target(), "-"), 1024));
+            statement.setString(5, event.outcome().name());
+            statement.executeUpdate();
+        }
+    }
+
+    private static String bounded(String value, int maxLength) {
+        if (value == null || value.length() <= maxLength) {
+            return value;
+        }
+        return value.substring(0, maxLength);
     }
 
     @Override
@@ -1333,6 +1478,7 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
         private final Connection connection;
         private int depth = 1;
         private boolean rollbackOnly;
+        private final List<AuditEvent> independentAuditEvents = new ArrayList<>();
 
         private Transaction(Connection connection) {
             this.connection = connection;

@@ -182,7 +182,7 @@ class SecurityApplicationServicePasswordTest {
 
     private static void assertAudit(ServiceHarness h, String action, AuditEvent.Outcome outcome) {
         ArgumentCaptor<AuditEvent> events = ArgumentCaptor.forClass(AuditEvent.class);
-        verify(h.audit, atLeastOnce()).record(events.capture());
+        verify(h.audit, atLeastOnce()).publish(events.capture());
         List<AuditEvent> recorded = events.getAllValues();
         assertTrue(recorded.stream().anyMatch(event -> event.action().equals(action) && event.outcome() == outcome),
                 recorded.toString());

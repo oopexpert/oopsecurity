@@ -1,5 +1,7 @@
 package de.oopexpert.security.ports.outbound;
 
+import de.oopexpert.security.domain.model.AuditEvent;
+
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -16,6 +18,17 @@ import java.util.function.Supplier;
 public interface UnitOfWorkPort {
 
     <T> T execute(Supplier<T> work);
+
+    boolean isActive();
+
+    /**
+     * Registers an event to be written in the active transaction. Implementations must reject calls
+     * outside a transaction. The event is committed or rolled back with the business changes.
+     */
+    void publishAudit(AuditEvent event);
+
+    /** Persists an audit event in its own transaction for activity without a business transaction. */
+    void publishAuditIndependently(AuditEvent event);
 
     default void execute(Runnable work) {
         Objects.requireNonNull(work, "work must not be null");

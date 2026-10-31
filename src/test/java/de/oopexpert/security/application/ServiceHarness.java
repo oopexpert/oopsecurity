@@ -59,6 +59,19 @@ final class ServiceHarness {
         public <T> T execute(Supplier<T> work) {
             return work.get();
         }
+
+        @Override
+        public boolean isActive() {
+            return false;
+        }
+
+        @Override
+        public void publishAudit(de.oopexpert.security.domain.model.AuditEvent event) {
+        }
+
+        @Override
+        public void publishAuditIndependently(de.oopexpert.security.domain.model.AuditEvent event) {
+        }
     };
     final SecuredObjectId rootTarget = target(1000);
     final User principal = user(99, "principal");

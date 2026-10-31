@@ -106,7 +106,7 @@ class AccessGuardTest {
         h.guard.require(SecurityAction.USER_CREATE, ROOT);
 
         ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
-        verify(h.audit).record(event.capture());
+        verify(h.audit).publish(event.capture());
         assertEquals("alice", event.getValue().principal());
         assertEquals("USER_CREATE", event.getValue().action());
         assertEquals(AuditEvent.Outcome.ALLOWED, event.getValue().outcome());
@@ -125,7 +125,7 @@ class AccessGuardTest {
 
         assertTrue(exception.getMessage().contains("USER_DELETE"));
         ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
-        verify(h.audit).record(event.capture());
+        verify(h.audit).publish(event.capture());
         assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
         assertEquals("alice", event.getValue().principal());
     }
@@ -140,7 +140,7 @@ class AccessGuardTest {
                 () -> h.guard.requireAdministrator(SecurityAction.USER_CLI_SESSIONS_REVOKE, ROOT));
 
         ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
-        verify(h.audit).record(event.capture());
+        verify(h.audit).publish(event.capture());
         assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
         assertEquals("USER_CLI_SESSIONS_REVOKE", event.getValue().action());
     }
@@ -153,7 +153,7 @@ class AccessGuardTest {
         assertThrows(NotAuthenticatedException.class, () -> h.guard.require(SecurityAction.USER_READ, ROOT));
 
         ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
-        verify(h.audit).record(event.capture());
+        verify(h.audit).publish(event.capture());
         assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
         assertEquals(null, event.getValue().principal());
         verifyNoInteractions(h.policy);
@@ -169,7 +169,7 @@ class AccessGuardTest {
         assertThrows(PasswordChangeRequiredException.class,
                 () -> h.guard.require(SecurityAction.USER_READ, ROOT));
 
-        verify(h.audit).record(any());
+        verify(h.audit).publish(any());
         verifyNoInteractions(h.policy);
     }
 

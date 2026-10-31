@@ -80,7 +80,7 @@ class PostgresSecurityIntegrationTest {
                 ResultSet result = statement.executeQuery(
                         "SELECT version FROM sec_schema_version WHERE singleton = TRUE")) {
             assertEquals(true, result.next());
-            assertEquals(3, result.getInt(1));
+            assertEquals(4, result.getInt(1));
             assertEquals(false, result.next());
         }
         assertEquals(5, countRows("sec_sequences"));
@@ -98,13 +98,48 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
+            statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 2 WHERE singleton = TRUE");
         }
 
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
-        assertEquals(3, readSchemaVersion());
+        assertEquals(4, readSchemaVersion());
         assertEquals(true, hasCliSessionUserIndex());
+    }
+
+    @Test
+    void migratesVersionThreeSchemaToAddAuditEventTable() throws SQLException {
+        new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TABLE sec_audit_events");
+            statement.executeUpdate("UPDATE sec_schema_version SET version = 3 WHERE singleton = TRUE");
+        }
+
+        new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+
+        assertEquals(4, readSchemaVersion());
+        assertEquals(true, tableExists("sec_audit_events"));
+    }
+
+    @Test
+    void auditEventsAreStoredInBusinessTransactionAndIndependentFailuresSurviveRollback() throws SQLException {
+        PostgresSecurityStore store = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        var success = new de.oopexpert.security.domain.model.AuditEvent(
+                100L, "alice", "USER_CREATE", "User#2", de.oopexpert.security.domain.model.AuditEvent.Outcome.SUCCESS);
+        var failure = new de.oopexpert.security.domain.model.AuditEvent(
+                101L, "alice", "USER_CREATE", "User#2", de.oopexpert.security.domain.model.AuditEvent.Outcome.FAILURE);
+
+        assertThrows(IllegalStateException.class, () -> store.execute(() -> {
+            store.publishAudit(success);
+            store.publishAuditIndependently(failure);
+            throw new IllegalStateException("business rollback");
+        }));
+
+        assertEquals(1, countAuditRows("FAILURE"));
+        assertEquals(0, countAuditRows("SUCCESS"));
+        store.execute(() -> store.publishAudit(success));
+        assertEquals(1, countAuditRows("SUCCESS"));
     }
 
     @Test
@@ -112,6 +147,7 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("INSERT INTO sec_users VALUES (71, 'preserved', 'hash', FALSE)");
+            statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
             statement.executeUpdate("DROP TABLE sec_login_lockouts");
@@ -121,8 +157,8 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
         assertPreservedUser();
-        assertEquals(3, readSchemaVersion());
-        assertEquals(13, countTablesWithPrefix("sec_"));
+        assertEquals(4, readSchemaVersion());
+        assertEquals(14, countTablesWithPrefix("sec_"));
     }
 
     @Test
@@ -189,6 +225,8 @@ class PostgresSecurityIntegrationTest {
     void rollsBackFailedVersionOneMigration() throws SQLException {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TABLE sec_audit_events");
+            statement.executeUpdate("UPDATE sec_schema_version SET version = 3 WHERE singleton = TRUE");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
             statement.executeUpdate("DROP TABLE sec_login_lockouts");
@@ -431,6 +469,7 @@ class PostgresSecurityIntegrationTest {
     private static void createVersionOneSchemaWithUser() throws SQLException {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
             statement.executeUpdate("DROP TABLE sec_login_lockouts");
@@ -522,7 +561,7 @@ class PostgresSecurityIntegrationTest {
 
     private static int countRows(String table) throws SQLException {
         if (!java.util.List.of("sec_users", "sec_sequences", "sec_schema_version", "sec_login_lockouts",
-                "sec_cli_sessions")
+                "sec_cli_sessions", "sec_audit_events")
                 .contains(table)) {
             throw new IllegalArgumentException("Unsupported test table: " + table);
         }
@@ -572,6 +611,17 @@ class PostgresSecurityIntegrationTest {
                         "SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() "
                                 + "AND indexname = 'sec_cli_sessions_user_id_idx'")) {
             return result.next();
+        }
+    }
+
+    private static int countAuditRows(String outcome) throws SQLException {
+        try (Connection connection = dataSource().getConnection(); PreparedStatement statement = connection.prepareStatement(
+                "SELECT COUNT(*) FROM sec_audit_events WHERE outcome = ?")) {
+            statement.setString(1, outcome);
+            try (ResultSet result = statement.executeQuery()) {
+                result.next();
+                return result.getInt(1);
+            }
         }
     }
 }

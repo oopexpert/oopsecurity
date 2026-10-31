@@ -6,7 +6,7 @@ import de.oopexpert.security.ports.outbound.AuditPort;
 import java.io.PrintStream;
 import java.util.Objects;
 
-public final class SystemLoggerAudit implements AuditPort {
+public final class SystemLoggerAudit implements AuditPort, de.oopexpert.security.application.AuditEventListener {
 
     private static final String LOGGER_NAME = "de.oopexpert.security.audit";
 
@@ -32,7 +32,7 @@ public final class SystemLoggerAudit implements AuditPort {
     }
 
     @Override
-    public void record(AuditEvent event) {
+    public void publish(AuditEvent event) {
         Objects.requireNonNull(event, "event must not be null");
         if (jsonOutput != null) {
             jsonOutput.println("{\"type\":\"audit\",\"timestamp\":" + event.timestamp()
@@ -52,6 +52,11 @@ public final class SystemLoggerAudit implements AuditPort {
                 event.action(),
                 clean(event.target()),
                 event.outcome());
+    }
+
+    @Override
+    public void onAuditEvent(AuditEvent event) {
+        publish(event);
     }
 
     private static String clean(String value) {

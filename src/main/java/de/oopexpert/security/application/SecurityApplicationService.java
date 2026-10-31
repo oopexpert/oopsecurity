@@ -274,7 +274,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
             UserId userId = Objects.requireNonNull(command.userId(), "userId must not be null");
             User user = userRepository.findUserById(userId).orElseThrow(() -> {
                 User actor = guard.principal();
-                audit.record(new AuditEvent(
+                audit.publish(new AuditEvent(
                         clock.currentTimeMillis(),
                         actor.getName(),
                         SecurityAction.USER_CLI_SESSIONS_REVOKE.name(),
@@ -286,7 +286,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
                 throw new SessionTokenUnavailableException();
             }
             int revokedCount = sessionTokens.revokeAllForUser(userId);
-            audit.record(new AuditEvent(
+            audit.publish(new AuditEvent(
                     clock.currentTimeMillis(),
                     guard.principal().getName(),
                     SecurityAction.USER_CLI_SESSIONS_REVOKE.name(),
@@ -1109,11 +1109,11 @@ public final class SecurityApplicationService implements SecurityUseCase {
     }
 
     private void audit(String principal, String action, AuditEvent.Outcome outcome) {
-        audit.record(new AuditEvent(clock.currentTimeMillis(), principal, action, null, outcome));
+        audit.publish(new AuditEvent(clock.currentTimeMillis(), principal, action, null, outcome));
     }
 
     private void auditMutation(SecurityAction action, SecuredObjectId target) {
-        audit.record(new AuditEvent(
+        audit.publish(new AuditEvent(
                 clock.currentTimeMillis(),
                 guard.principal().getName(),
                 action.name(),

@@ -7,5 +7,5 @@ import de.oopexpert.security.domain.model.AuditEvent;
  */
 public interface AuditPort {
 
-    void record(AuditEvent event);
+    void publish(AuditEvent event);
 }

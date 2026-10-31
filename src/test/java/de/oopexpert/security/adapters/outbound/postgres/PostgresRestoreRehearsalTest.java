@@ -81,7 +81,8 @@ class PostgresRestoreRehearsalTest {
             runPostgresTool("pg_restore", "--no-owner", "--no-acl", "--exit-on-error",
                     "--username=" + JDBC_USER, "--dbname=" + restoreDatabase, containerBackup);
 
-            assertEquals(3, readSchemaVersion(restoreDatabase));
+            assertEquals(4, readSchemaVersion(restoreDatabase));
+            assertTrue(countRows(restoreDatabase, "sec_audit_events", null) > 0);
             assertEquals(1, countRows(restoreDatabase, "sec_users", "id = 2"));
             assertEquals(1, countRows(restoreDatabase, "sec_permissions", "subject_type = 'USER' AND subject_id = 2"));
             assertEquals(1, countRows(restoreDatabase, "sec_cli_sessions", null));
@@ -102,7 +103,7 @@ class PostgresRestoreRehearsalTest {
             restored.useCase().login(new LoginCommand(USERNAME, USER_PASSWORD));
             assertEquals(USERNAME, restored.useCase().currentLogin().orElseThrow().username());
 
-            System.out.println("RESTORE_REHEARSAL_OK schema=3 data=preserved login=passed backed-up-token=rejected");
+            System.out.println("RESTORE_REHEARSAL_OK schema=4 data=preserved login=passed backed-up-token=rejected");
         } finally {
             String containerBackup = "/tmp/security-restore-rehearsal-" + suffix + ".dump";
             try {
@@ -208,7 +209,8 @@ class PostgresRestoreRehearsalTest {
     }
 
     private static int countRows(String database, String table, String where) throws Exception {
-        if (!java.util.Set.of("sec_users", "sec_permissions", "sec_cli_sessions").contains(table)) {
+        if (!java.util.Set.of("sec_users", "sec_permissions", "sec_cli_sessions", "sec_audit_events")
+                .contains(table)) {
             throw new IllegalArgumentException("Unsupported rehearsal table");
         }
         String sql = "SELECT COUNT(*) FROM " + table + (where == null ? "" : " WHERE " + where);

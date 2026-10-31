@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import de.oopexpert.security.domain.model.Group;
+import de.oopexpert.security.domain.model.AuditEvent;
 import de.oopexpert.security.domain.model.Permission;
 import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.Role;
@@ -21,6 +22,38 @@ import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 import org.junit.jupiter.api.Test;
 
 class InMemoryUnitOfWorkTest {
+
+    @Test
+    void auditEventsShareCommitAndRollbackWithBusinessState() {
+        InMemoryAuditEventStore auditEvents = new InMemoryAuditEventStore();
+        InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(
+                new InMemorySecurityDatabase(), new InMemorySecuredObjectRegistry(), auditEvents);
+        AuditEvent committed = new AuditEvent(1L, "alice", "USER_CREATE", "User#1", AuditEvent.Outcome.SUCCESS);
+        AuditEvent rolledBack = new AuditEvent(2L, "alice", "USER_CREATE", "User#2", AuditEvent.Outcome.SUCCESS);
+
+        unitOfWork.execute(() -> unitOfWork.publishAudit(committed));
+        assertThrows(IllegalStateException.class, () -> unitOfWork.execute(() -> {
+            unitOfWork.publishAudit(rolledBack);
+            throw new IllegalStateException("rollback");
+        }));
+
+        assertEquals(java.util.List.of(committed), auditEvents.events());
+    }
+
+    @Test
+    void independentAuditEventSurvivesBusinessRollback() {
+        InMemoryAuditEventStore auditEvents = new InMemoryAuditEventStore();
+        InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(
+                new InMemorySecurityDatabase(), new InMemorySecuredObjectRegistry(), auditEvents);
+        AuditEvent denied = new AuditEvent(1L, "alice", "USER_CREATE", "User#1", AuditEvent.Outcome.DENIED);
+
+        assertThrows(IllegalStateException.class, () -> unitOfWork.execute(() -> {
+            unitOfWork.publishAuditIndependently(denied);
+            throw new IllegalStateException("rollback");
+        }));
+
+        assertEquals(java.util.List.of(denied), auditEvents.events());
+    }
 
     @Test
     void rollbackRestoresSharedEntityStateCollectionsRegistryAndSequences() {
