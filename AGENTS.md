@@ -31,7 +31,7 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
 
 ## Git
 - Git-Repo liegt in `security/` (Branch `main`, `origin` = `https://github.com/oopexpert/oopsecurity.git`); Git-Befehle nur dort ausfuehren.
-- Keine globale Git-Identitaet konfiguriert: vor dem ersten Commit Benutzer nach Name/E-Mail fragen und nur lokal setzen (`git config user.name`/`user.email` ohne `--global`).
+- Vor jedem Commit `git config --local user.name` und `git config --local user.email` pruefen; falls Werte fehlen, Benutzer fragen und nur lokal setzen (`git config user.name`/`user.email` ohne `--global`).
 - Keine Commits, Pushes oder Loeschungen ohne ausdrueckliche Anweisung.
 
 ## Architektur (Ports and Adapters)
