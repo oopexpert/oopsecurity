@@ -417,8 +417,12 @@ class PostgresSecurityIntegrationTest {
     }
 
     private static PGSimpleDataSource dataSource() {
+        return dataSource(JDBC_URL);
+    }
+
+    static PGSimpleDataSource dataSource(String jdbcUrl) {
         PGSimpleDataSource source = new PGSimpleDataSource();
-        source.setURL(JDBC_URL);
+        source.setURL(jdbcUrl);
         source.setUser(JDBC_USER);
         source.setPassword(JDBC_PASSWORD);
         return source;
