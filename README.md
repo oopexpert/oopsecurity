@@ -6,13 +6,11 @@
 
 Releases verwenden Conventional Commits (`fix`, `feat`, `feat!`/`BREAKING CHANGE`). `fix` erzeugt Patch-, `feat` Minor- und Breaking-Change-Commits Major-Releases; `docs`, `test`, `ci`, `chore` und `refactor` erzeugen standardmaessig keinen Release.
 
-Der initiale 1.0.0-Release wird in zwei manuellen Release-Please-Laeufen vorbereitet:
+Releases werden mit Release Please vorbereitet und veroeffentlicht:
 
-1. Workflow **Release Please** auf `main` starten. Der erste Lauf erstellt den Release-PR fuer `1.0.0`.
-2. Workflow **Verify** manuell mit der Release-Branch als `ref` starten und die Standard-, PostgreSQL-18- und Restore-Tests pruefen.
-3. Release-PR pruefen und mergen.
-4. Workflow **Release Please** erneut auf `main` starten. release-please erkennt den gemergten Release-PR, erstellt Draft-Release und Tag. Der wiederverwendbare Tag-Workflow testet den Tag erneut, haengt das JAR an und publiziert das Release nur bei Erfolg.
-5. Nach erfolgreicher 1.0.0-Veroeffentlichung die einmaligen Werte `release-as` und `bootstrap-sha` aus `release-please-config.json` entfernen und committen. Folgeversionen werden danach aus Conventional Commits berechnet.
+1. Workflow **Release Please** auf `main` starten. Er erstellt oder aktualisiert den Release-PR anhand der Conventional Commits.
+2. Release-PR pruefen und mergen.
+3. Workflow **Release Please** erneut auf `main` starten. Er erzeugt Tag und Draft-Release; der Tag-Workflow prueft den getaggten Stand mit Standard-, PostgreSQL-18- und Restore-Tests, haengt das JAR an und publiziert das Release nur bei Erfolg.
 
 Die Distribution erfolgt als JAR im GitHub Release, nicht ueber Maven Central.
 
