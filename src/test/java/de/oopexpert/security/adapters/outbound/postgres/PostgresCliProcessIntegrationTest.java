@@ -165,7 +165,9 @@ class PostgresCliProcessIntegrationTest {
             launcherCommand.addAll(List.of(commandAndInput).subList(0, commandAndInput.length - 1));
             builder = new ProcessBuilder(launcherCommand);
         } else {
-            command.add(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString());
+            String javaExecutable = System.getProperty("os.name", "").toLowerCase().contains("windows")
+                    ? "java.exe" : "java";
+            command.add(Path.of(System.getProperty("java.home"), "bin", javaExecutable).toString());
             command.add("-Dsecurity.config=" + configPath);
             command.add("-cp");
             command.add(testClasspath());
