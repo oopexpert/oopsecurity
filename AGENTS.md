@@ -17,14 +17,17 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
 | Jar bauen | `mvn package` |
 | Tests kompilieren | `mvn test-compile` |
 | Tests ausfuehren | `mvn test` |
-| PostgreSQL-18-Integrationstests | `mvn -Dsecurity.postgres.tests=true -Dtest=PostgresSecurityIntegrationTest,PostgresCliProcessIntegrationTest test` |
+| PostgreSQL-18-Integrationstests | `mvn '-Dsecurity.postgres.tests=true' '-Dtest=PostgresSecurityIntegrationTest,PostgresCliProcessIntegrationTest' test` |
+| Vollstaendiger PostgreSQL-18- und Restore-Gate | `mvn --batch-mode --no-transfer-progress clean verify '-Dsecurity.postgres.tests=true' '-Dsecurity.postgres.restore.rehearsal=true'` |
 | Interaktive CLI | `java -cp target\classes de.oopexpert.security.bootstrap.SecurityBootstrap` |
 | Demo | `java -cp target\classes de.oopexpert.security.bootstrap.SecurityBootstrap demo` |
 
 - Das Initialpasswort des Seed-Admins ist zufaellig und wird beim CLI-Start ausgegeben; mit `$env:SECURITY_ADMIN_PASSWORD` laesst es sich vorgeben. Es gilt nur beim ersten Anlegen und muss beim ersten Login per `passwd` geaendert werden.
 
 - Erfolg des Testlaufs: `BUILD SUCCESS` ohne Failures/Errors; nicht mit `-q` laufen lassen (dann keine Ausgabe). Kompakt: `mvn test 2>&1 | Select-String 'Tests run:|ERROR|BUILD'`.
-- Es gibt keinen Maven Wrapper, keinen Linter und keine CI.
+- PostgreSQL-18-Integrationstests und Restore-Rehearsal verwenden die getrennte lokale Compose-Instanz auf Port 55433. Die Integrationstests leeren ihr `public`-Schema; niemals eine produktive oder anderweitig genutzte Datenbank konfigurieren.
+- Beim Ausfuehren von Maven aus PowerShell System-Properties wie `-Dsecurity.postgres.tests=true` als Argument quoten, damit sie unveraendert an Maven weitergegeben werden.
+- Es gibt keinen Maven Wrapper und keinen Projekt-Linter. GitHub Actions liegen in `.github/workflows/` und validieren Pull Requests sowie Pushes auf `main`.
 - Build-Umgebung vor dem ersten `mvn`-Aufruf jeder Session pruefen (`mvn` ist nicht zwingend im PATH, `JAVA_HOME` kann auf ein JRE zeigen):
   1. Existiert `$env:USERPROFILE\.agent-env\java-maven.ps1`, mit `. $env:USERPROFILE\.agent-env\java-maven.ps1` laden (im selben Befehl wie `mvn`).
   2. Danach `Get-Command mvn` und `Test-Path "$env:JAVA_HOME\bin\javac.exe"` pruefen; `JAVA_HOME` muss ein JDK 17+ sein, ein JRE reicht nicht.
@@ -35,6 +38,14 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
 - Vor jedem Commit `git config --local user.name` und `git config --local user.email` pruefen; falls Werte fehlen, Benutzer fragen und nur lokal setzen (`git config user.name`/`user.email` ohne `--global`).
 - Keine Commits, Pushes oder Loeschungen ohne ausdrueckliche Anweisung.
 
+## GitHub Actions und Releases
+- `verify.yml` laeuft bei Pull Requests und Pushes auf `main`; es fuehrt `clean verify` mit PostgreSQL-18-Integrationstests und Restore-Rehearsal aus.
+- `release-please.yml` wird manuell auf `main` gestartet. Erster Lauf erstellt/aktualisiert den Release-PR; den vorgeschlagenen POM-Bump, das Manifest und den Changelog pruefen. Fuer Release-Please-PRs, deren Checks nicht automatisch anlaufen, den Verify-Workflow manuell mit der Release-Branch als `ref` starten.
+- Nach dem Merge den Release-Please-Workflow erneut manuell starten. Er erstellt Tag und Draft-Release und ruft die Release-Pipeline auf. Diese testet den getaggten Stand mit denselben Gates, laedt das JAR hoch und publiziert das Release nur bei Erfolg.
+- Beim initialen Release koennen `release-as` und `bootstrap-sha` einmalig in `release-please-config.json` noetig sein; nach dem ersten gemergten Release-PR muessen diese Bootstrap-Werte entfernt werden. Manifest und Root-`pom.xml` vor dem ersten Lauf auf den bisherigen Versionsstand abstimmen.
+- Release-Please benoetigt `contents`, `issues` und `pull-requests`-Schreibrechte sowie die Repository-Einstellung, die Actions das Erstellen von Pull Requests erlaubt. Ein wegen erforderlicher Freigabe blockierter PR-Workflow muss in GitHub Actions freigegeben werden.
+- `.opencode/` ist lokale Agent-Konfiguration und ignoriert; beim gezielten Staging nie hinzufuegen.
+
 ## Architektur (Ports and Adapters)
 Abhaengigkeiten zeigen nur nach innen: `adapters`/`bootstrap` -> `application` -> `ports` -> `domain`.
 - `domain.model` - Entitaeten (`User`, `Group`, `Role`, `Right`, `Permission`, `SecuredObject`, `LoginSession`, `SecuritySystem`), `SecurityAction`, `SecurityRights`, `SecurityDefaults`, `AuditEvent`, typisierte IDs in `ids`, Exceptions in `exception` (Basis: `SecurityDomainException`).
@@ -43,6 +54,7 @@ Abhaengigkeiten zeigen nur nach innen: `adapters`/`bootstrap` -> `application` -
 - `ports.outbound` - `*Port`-Interfaces (Repositories, `SessionPort`, `PasswordHasherPort`, `IdGeneratorPort`, `SecuredObjectResolverPort`, `AuditPort`, `ClockPort`).
 - `application` - `SecurityApplicationService` (Use Case, Lese-/Schreibsperre), `AccessGuard` (Authentifizierung, Rechtepruefung, Audit), `SecuritySeeder` (System-Rechte/-Rollen/Seed-Admin), `ViewMapper`.
 - `adapters.outbound.inmemory` - In-Memory-Implementierungen, `Pbkdf2PasswordHasher`.
+- `adapters.outbound.postgres` - PostgreSQL-JDBC-Persistenz, Schema-Migrationen und transaktionale Audit-Persistenz.
 - `adapters.outbound.system` - `SystemClock`, `SystemLoggerAudit`.
 - `adapters.inbound.cli.SecurityCli` - interaktive CLI.
 - `bootstrap` - `SecurityAssembly` (Verdrahtung via `create()`/`create(SecurityConfig)`), `SecurityConfig`, `SecurityBootstrap` (Einstieg), `SecurityDemo`.
@@ -77,6 +89,7 @@ Regeln:
 - Fachfehler per `assertThrows(<Exception>.class, ...)` pruefen.
 - Mockito `thenAnswer`: `invocation.getArgument(n)` zuerst in eine typisierte lokale Variable lesen, erst dann an `Set.of(...)` geben (sonst `ClassCastException` durch Varargs-Inferenz).
 - Adapter-Tests liegen im selben Package wie der Adapter (`InMemorySecurityDatabase` ist package-private) und nutzen je Test eine eigene Datenbank.
+- Prozess-Integrationstests muessen plattformuebergreifend den passenden Java-Launcher verwenden (`java.exe` unter Windows, `java` unter Linux/macOS); CI laeuft auf Linux, lokale Entwicklung kann Windows sein.
 - `SecurityIntegrationTest` ist der End-to-End-Test ueber `SecurityAssembly.create(...)`; jeder Test erzeugt eine eigene Assembly. Mit `testsupport/FastPasswordHasher` (ueber `SecurityConfig.withPasswordHasher`) und konfiguriertem Initialpasswort bleibt er schnell; der Seed-Admin muss sich zuerst anmelden und sein Passwort aendern (Helfer `adminAssembly()`).
 - `UseCaseProtectionTest` prueft per Reflection, dass jede Use-Case-Methode ausser `login`/`logout`/`currentLogin` anonyme Aufrufer ablehnt. Er baut Commands mit `null`-Komponenten: Command-Records ohne Konstruktorpruefung, Guard vor dem Zugriff auf Command-Inhalte, neue Parametertypen in `dummy(...)` ergaenzen.
 - Jede Aenderung an Domain- oder Application-Logik braucht mindestens einen Testfall; danach `mvn test`.
