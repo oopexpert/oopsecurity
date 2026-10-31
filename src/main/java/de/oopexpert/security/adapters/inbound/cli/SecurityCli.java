@@ -34,11 +34,13 @@ import de.oopexpert.security.ports.inbound.command.RenameRightCommand;
 import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
+import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
 import de.oopexpert.security.ports.inbound.view.RightView;
 import de.oopexpert.security.ports.inbound.view.RoleView;
 import de.oopexpert.security.ports.inbound.view.UserView;
+import de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView;
 import de.oopexpert.security.ports.outbound.SessionTokenPort;
 
 import java.io.PrintStream;
@@ -206,7 +208,7 @@ public final class SecurityCli {
                         "create-right", "rename-right", "delete-right", "create-role", "rename-role",
                         "delete-role", "add-right", "remove-right", "register-object", "unregister-object",
                         "grant", "revoke", "permissions", "effective", "check", "login", "passwd",
-                        "logout", "whoami", "config", "help", "quit"));
+                        "revoke-user-sessions", "logout", "whoami", "config", "help", "quit"));
             }
             case "users" -> printUsers(output);
             case "groups" -> printGroups(output);
@@ -215,6 +217,7 @@ public final class SecurityCli {
             case "create-user" -> createUser(parts, scanner, output);
             case "update-user" -> updateUser(parts, scanner, output);
             case "delete-user" -> deleteUser(parts, output);
+            case "revoke-user-sessions" -> revokeUserSessions(parts, output);
             case "create-group" -> createGroup(parts, output);
             case "rename-group" -> renameGroup(parts, output);
             case "delete-group" -> deleteGroup(parts, output);
@@ -330,6 +333,18 @@ public final class SecurityCli {
         useCase.deleteUser(id);
         lastResult = java.util.Map.of("deleted", true, "userId", id);
         output.println("Benutzer gelöscht.");
+    }
+
+    private void revokeUserSessions(String[] parts, PrintStream output) {
+        requireArgs(parts, 2, "revoke-user-sessions <userId>");
+        UserId userId = new UserId(parseLong(parts[1]));
+        RevokedUserCliSessionsView result = useCase.revokeUserCliSessions(
+                new RevokeUserCliSessionsCommand(userId));
+        if (useSessionToken && useCase.currentLogin().map(login -> login.userId().equals(userId)).orElse(false)) {
+            SessionConfig.clearToken();
+        }
+        lastResult = java.util.Map.of("userId", result.userId(), "revokedCount", result.revokedCount());
+        output.printf("%d CLI-Sitzungstoken widerrufen.%n", result.revokedCount());
     }
 
     private void createGroup(String[] parts, PrintStream output) {
@@ -693,6 +708,7 @@ public final class SecurityCli {
                   effective <user|group> <subjectId>
                   check <user|group> <subjectId> <right|role> <authorityId> [targetId targetType]
                   login <username>
+                  revoke-user-sessions <userId>
                   passwd
                   logout | whoami
                   help | quit

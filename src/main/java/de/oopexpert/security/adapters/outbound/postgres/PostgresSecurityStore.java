@@ -21,6 +21,7 @@ import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
 import de.oopexpert.security.ports.outbound.BusinessObjectResolverPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
+import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.SecuredObjectResolverPort;
@@ -50,18 +51,66 @@ import java.util.function.Supplier;
 
 /** PostgreSQL JDBC implementation of the security persistence ports. */
 public final class PostgresSecurityStore implements UserRepositoryPort, RightRepositoryPort,
-        PermissionRepositoryPort, SecuredObjectResolverPort, IdGeneratorPort, UnitOfWorkPort, SessionTokenPort {
+        PermissionRepositoryPort, SecuredObjectResolverPort, IdGeneratorPort, UnitOfWorkPort, SessionTokenPort,
+        LoginAttemptTrackerPort {
 
     private final DataSource dataSource;
     private final BusinessObjectResolverPort businessObjects;
     private final ThreadLocal<Transaction> transaction = new ThreadLocal<>();
-    private final ThreadLocal<Boolean> initializing = ThreadLocal.withInitial(() -> false);
     private final ThreadLocal<String> currentToken = new ThreadLocal<>();
     private final SessionPort session;
-    private final ThreadLocal<Boolean> ensureSessionTokenSchema = ThreadLocal.withInitial(() -> false);
-    private final ThreadLocal<Boolean> ensureSecuritySchema = ThreadLocal.withInitial(() -> true);
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final Base64.Encoder TOKEN_ENCODER = Base64.getUrlEncoder().withoutPadding();
+    private static final int SCHEMA_VERSION = 3;
+    private static final long SCHEMA_LOCK_ID = 7_328_491_105_042_101L;
+    private static final Map<String, List<String>> SCHEMA_COLUMNS = Map.ofEntries(
+            Map.entry("sec_schema_version", List.of("singleton", "version")),
+            Map.entry("sec_users", List.of("id", "name", "password_hash", "password_change_required")),
+            Map.entry("sec_groups", List.of("id", "name", "deleted")),
+            Map.entry("sec_group_members", List.of("group_id", "member_type", "member_id")),
+            Map.entry("sec_rights", List.of("id", "name", "deleted")),
+            Map.entry("sec_roles", List.of("id", "name", "deleted")),
+            Map.entry("sec_role_rights", List.of("role_id", "authority_type", "authority_id")),
+            Map.entry("sec_permissions", List.of("id", "subject_type", "subject_id", "authority_type", "authority_id", "target_id", "target_type")),
+            Map.entry("sec_targets", List.of("target_id", "target_type")),
+            Map.entry("sec_sequences", List.of("name", "sequence_value")),
+            Map.entry("sec_cli_sessions", List.of("token_hash", "user_id", "expires_at")),
+            Map.entry("sec_login_attempts", List.of("attempt_id", "user_id", "failed_at")),
+            Map.entry("sec_login_lockouts", List.of("user_id", "locked_until")));
+    private static final Map<String, Map<String, String>> SCHEMA_COLUMN_TYPES = Map.ofEntries(
+            Map.entry("sec_schema_version", types("singleton", "boolean", "version", "integer")),
+            Map.entry("sec_users", types("id", "bigint", "name", "character varying(30)",
+                    "password_hash", "character varying(512)", "password_change_required", "boolean")),
+            Map.entry("sec_groups", types("id", "bigint", "name", "character varying(30)", "deleted", "boolean")),
+            Map.entry("sec_group_members", types("group_id", "bigint", "member_type", "character varying(16)",
+                    "member_id", "bigint")),
+            Map.entry("sec_rights", types("id", "bigint", "name", "character varying(100)", "deleted", "boolean")),
+            Map.entry("sec_roles", types("id", "bigint", "name", "character varying(100)", "deleted", "boolean")),
+            Map.entry("sec_role_rights", types("role_id", "bigint", "authority_type", "character varying(16)",
+                    "authority_id", "bigint")),
+            Map.entry("sec_permissions", types("id", "bigint", "subject_type", "character varying(16)",
+                    "subject_id", "bigint", "authority_type", "character varying(16)", "authority_id", "bigint",
+                    "target_id", "bigint", "target_type", "character varying(512)")),
+            Map.entry("sec_targets", types("target_id", "bigint", "target_type", "character varying(512)")),
+            Map.entry("sec_sequences", types("name", "character varying(32)", "sequence_value", "bigint")),
+            Map.entry("sec_cli_sessions", types("token_hash", "character(64)", "user_id", "bigint",
+                    "expires_at", "bigint")),
+            Map.entry("sec_login_attempts", types("attempt_id", "bigint", "user_id", "bigint", "failed_at", "bigint")),
+            Map.entry("sec_login_lockouts", types("user_id", "bigint", "locked_until", "bigint")));
+    private static final Map<String, List<String>> SCHEMA_PRIMARY_KEYS = Map.ofEntries(
+            Map.entry("sec_schema_version", List.of("singleton")),
+            Map.entry("sec_users", List.of("id")),
+            Map.entry("sec_groups", List.of("id")),
+            Map.entry("sec_group_members", List.of("group_id", "member_type", "member_id")),
+            Map.entry("sec_rights", List.of("id")),
+            Map.entry("sec_roles", List.of("id")),
+            Map.entry("sec_role_rights", List.of("role_id", "authority_type", "authority_id")),
+            Map.entry("sec_permissions", List.of("id")),
+            Map.entry("sec_targets", List.of("target_id", "target_type")),
+            Map.entry("sec_sequences", List.of("name")),
+            Map.entry("sec_cli_sessions", List.of("token_hash")),
+            Map.entry("sec_login_attempts", List.of("attempt_id")),
+            Map.entry("sec_login_lockouts", List.of("user_id")));
 
     public PostgresSecurityStore(DataSource dataSource, BusinessObjectResolverPort businessObjects) {
         this(dataSource, businessObjects, null, true);
@@ -83,54 +132,306 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
         this.businessObjects = Objects.requireNonNull(businessObjects, "businessObjects must not be null");
         this.session = session;
         if (initializeSchema) {
-            ensureSessionTokenSchema.set(true);
-            ensureSecuritySchema.set(true);
             initializeSchema();
-            ensureSessionTokenSchema.remove();
-            ensureSecuritySchema.remove();
             registerPersistedSecurityTargets();
         }
     }
 
     public void initializeSchema() {
-        initializing.set(true);
-        try {
-            withConnection(connection -> {
-                try (Statement statement = connection.createStatement()) {
-                    if (ensureSecuritySchema.get()) {
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_users (id BIGINT PRIMARY KEY, name VARCHAR(30) NOT NULL, password_hash VARCHAR(512) NOT NULL, password_change_required BOOLEAN NOT NULL)");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_groups (id BIGINT PRIMARY KEY, name VARCHAR(30) NOT NULL, deleted BOOLEAN NOT NULL)");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_group_members (group_id BIGINT NOT NULL, member_type VARCHAR(16) NOT NULL, member_id BIGINT NOT NULL, PRIMARY KEY (group_id, member_type, member_id))");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_rights (id BIGINT PRIMARY KEY, name VARCHAR(100) NOT NULL, deleted BOOLEAN NOT NULL)");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_roles (id BIGINT PRIMARY KEY, name VARCHAR(100) NOT NULL, deleted BOOLEAN NOT NULL)");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_role_rights (role_id BIGINT NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, PRIMARY KEY (role_id, authority_type, authority_id))");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_permissions (id BIGINT PRIMARY KEY, subject_type VARCHAR(16) NOT NULL, subject_id BIGINT NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, target_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL)");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_targets (target_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL, PRIMARY KEY (target_id, target_type))");
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_sequences (name VARCHAR(32) PRIMARY KEY, sequence_value BIGINT NOT NULL)");
+        try (Connection connection = dataSource.getConnection()) {
+            boolean previousAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                acquireSchemaLock(connection);
+                Map<String, List<String>> existingTables = existingSchemaTables(connection);
+                if (!existingTables.containsKey("sec_schema_version")) {
+                    if (!existingTables.isEmpty()) {
+                        throw new IllegalStateException(
+                                "Unversioned PostgreSQL security schema found; refusing to modify existing tables");
                     }
-                    if (ensureSessionTokenSchema.get()) {
-                        statement.executeUpdate("CREATE TABLE IF NOT EXISTS sec_cli_sessions (token_hash CHAR(64) PRIMARY KEY, user_id BIGINT NOT NULL, expires_at BIGINT NOT NULL)");
+                    createInitialSchema(connection);
+                    connection.commit();
+                    return;
+                }
+                int version = readSchemaVersion(connection);
+                if (version < 1 || version > SCHEMA_VERSION) {
+                    throw new IllegalStateException("Unsupported PostgreSQL security schema version: " + version
+                            + " (supported: 1-" + SCHEMA_VERSION + ")");
+                }
+                validateSchema(connection, existingTables, version);
+                while (version < SCHEMA_VERSION) {
+                    migrateSchema(connection, version);
+                    version++;
+                    validateSchema(connection, existingSchemaTables(connection), version);
+                }
+                validateSchema(connection, existingSchemaTables(connection), SCHEMA_VERSION);
+                connection.commit();
+            } catch (RuntimeException | SQLException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtimeFailure) {
+                    throw runtimeFailure;
+                }
+                throw databaseFailure("Could not initialize PostgreSQL security schema", (SQLException) failure);
+            } finally {
+                try {
+                    connection.setAutoCommit(previousAutoCommit);
+                } catch (SQLException ignored) {
+                    // Closing the connection below releases it to its owning DataSource.
+                }
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("Could not initialize PostgreSQL security schema", failure);
+        }
+    }
+
+    private static void acquireSchemaLock(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
+            statement.setLong(1, SCHEMA_LOCK_ID);
+            statement.execute();
+        }
+    }
+
+    private static Map<String, List<String>> existingSchemaTables(Connection connection) throws SQLException {
+        Map<String, List<String>> tables = new LinkedHashMap<>();
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(
+                "SELECT relation.relname, relation.relkind FROM pg_class relation "
+                        + "JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace "
+                        + "WHERE namespace.nspname = current_schema() AND left(relation.relname, 4) = 'sec_' "
+                        + "AND relation.relkind IN ('r', 'p', 'v', 'm', 'S')")) {
+            while (result.next()) {
+                if (!"r".equals(result.getString("relkind"))) {
+                    throw new IllegalStateException("Unsupported PostgreSQL security schema object "
+                            + result.getString("relname") + "; refusing to modify existing objects");
+                }
+                tables.put(result.getString("relname"), new ArrayList<>());
+            }
+        }
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                        + "WHERE table_schema = current_schema() AND left(table_name, 4) = 'sec_' "
+                        + "ORDER BY table_name, ordinal_position")) {
+            while (result.next()) {
+                List<String> columns = tables.get(result.getString("table_name"));
+                if (columns != null) {
+                    columns.add(result.getString("column_name"));
+                }
+            }
+        }
+        return tables;
+    }
+
+    private static void createInitialSchema(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE sec_users (id BIGINT PRIMARY KEY, name VARCHAR(30) NOT NULL, password_hash VARCHAR(512) NOT NULL, password_change_required BOOLEAN NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_groups (id BIGINT PRIMARY KEY, name VARCHAR(30) NOT NULL, deleted BOOLEAN NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_group_members (group_id BIGINT NOT NULL, member_type VARCHAR(16) NOT NULL, member_id BIGINT NOT NULL, PRIMARY KEY (group_id, member_type, member_id))");
+            statement.executeUpdate("CREATE TABLE sec_rights (id BIGINT PRIMARY KEY, name VARCHAR(100) NOT NULL, deleted BOOLEAN NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_roles (id BIGINT PRIMARY KEY, name VARCHAR(100) NOT NULL, deleted BOOLEAN NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_role_rights (role_id BIGINT NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, PRIMARY KEY (role_id, authority_type, authority_id))");
+            statement.executeUpdate("CREATE TABLE sec_permissions (id BIGINT PRIMARY KEY, subject_type VARCHAR(16) NOT NULL, subject_id BIGINT NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, target_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_targets (target_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL, PRIMARY KEY (target_id, target_type))");
+            statement.executeUpdate("CREATE TABLE sec_sequences (name VARCHAR(32) PRIMARY KEY, sequence_value BIGINT NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_cli_sessions (token_hash CHAR(64) PRIMARY KEY, user_id BIGINT NOT NULL, expires_at BIGINT NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_login_attempts (attempt_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, user_id BIGINT NOT NULL, failed_at BIGINT NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_login_lockouts (user_id BIGINT PRIMARY KEY, locked_until BIGINT NOT NULL)");
+            statement.executeUpdate("CREATE INDEX sec_cli_sessions_user_id_idx ON sec_cli_sessions(user_id)");
+            statement.executeUpdate("CREATE TABLE sec_schema_version (singleton BOOLEAN PRIMARY KEY CHECK (singleton), version INTEGER NOT NULL)");
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER SEQUENCE sec_login_attempts_attempt_id_seq RENAME TO security_login_attempt_id_seq");
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO sec_schema_version(singleton, version) VALUES (TRUE, ?)")) {
+            statement.setInt(1, SCHEMA_VERSION);
+            statement.executeUpdate();
+        }
+        for (String sequence : List.of("user", "group", "right", "role", "permission")) {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO sec_sequences(name, sequence_value) VALUES (?, 0)")) {
+                statement.setString(1, sequence);
+                statement.executeUpdate();
+            }
+        }
+    }
+
+    private static void migrateSchema(Connection connection, int fromVersion) throws SQLException {
+        if (fromVersion != 1 && fromVersion != 2) {
+            throw new IllegalStateException("No PostgreSQL security schema migration from version " + fromVersion);
+        }
+        if (fromVersion == 2) {
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate("CREATE INDEX sec_cli_sessions_user_id_idx ON sec_cli_sessions(user_id)");
+            }
+        } else {
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate("CREATE TABLE sec_login_attempts (attempt_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, user_id BIGINT NOT NULL, failed_at BIGINT NOT NULL)");
+                statement.executeUpdate("CREATE TABLE sec_login_lockouts (user_id BIGINT PRIMARY KEY, locked_until BIGINT NOT NULL)");
+            }
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate(
+                        "ALTER SEQUENCE sec_login_attempts_attempt_id_seq RENAME TO security_login_attempt_id_seq");
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE sec_schema_version SET version = ? WHERE singleton = TRUE")) {
+            statement.setInt(1, fromVersion + 1);
+            if (statement.executeUpdate() != 1) {
+                throw new IllegalStateException("Missing PostgreSQL security schema version");
+            }
+        }
+    }
+
+    private static void validateSchema(Connection connection, Map<String, List<String>> existingTables, int version)
+            throws SQLException {
+        Map<String, List<String>> expectedColumns = schemaColumns(version);
+        Map<String, Map<String, String>> expectedTypes = schemaColumnTypes(version);
+        Map<String, List<String>> expectedPrimaryKeys = schemaPrimaryKeys(version);
+        if (existingTables.keySet().stream().anyMatch(table -> !expectedColumns.containsKey(table))) {
+            throw new IllegalStateException("Unknown PostgreSQL security schema objects found; refusing to modify them");
+        }
+        if (!existingTables.keySet().containsAll(expectedColumns.keySet().stream()
+                .filter(table -> !"sec_schema_version".equals(table)).toList())) {
+            throw new IllegalStateException("Incomplete PostgreSQL security schema; refusing to modify existing tables");
+        }
+        for (Map.Entry<String, List<String>> expected : expectedColumns.entrySet()) {
+            List<String> columns = existingTables.get(expected.getKey());
+            if (columns == null || columns.size() != expected.getValue().size()
+                    || !columns.containsAll(expected.getValue())) {
+                throw new IllegalStateException("Invalid PostgreSQL security schema table " + expected.getKey()
+                            + "; refusing to modify existing tables");
+            }
+        }
+        validateColumnDefinitions(connection, expectedTypes);
+        validatePrimaryKeys(connection, expectedPrimaryKeys);
+        validateSchemaVersionCheck(connection);
+        validateLoginSessionUserIndex(connection, version);
+        readSchemaVersion(connection);
+    }
+
+    private static Map<String, List<String>> schemaColumns(int version) {
+        return version == 1 ? withoutLoginAttemptTables(SCHEMA_COLUMNS) : SCHEMA_COLUMNS;
+    }
+
+    private static Map<String, Map<String, String>> schemaColumnTypes(int version) {
+        return version == 1 ? withoutLoginAttemptTables(SCHEMA_COLUMN_TYPES) : SCHEMA_COLUMN_TYPES;
+    }
+
+    private static Map<String, List<String>> schemaPrimaryKeys(int version) {
+        return version == 1 ? withoutLoginAttemptTables(SCHEMA_PRIMARY_KEYS) : SCHEMA_PRIMARY_KEYS;
+    }
+
+    private static <T> Map<String, T> withoutLoginAttemptTables(Map<String, T> source) {
+        Map<String, T> result = new LinkedHashMap<>(source);
+        result.remove("sec_login_attempts");
+        result.remove("sec_login_lockouts");
+        return result;
+    }
+
+    private static void validateColumnDefinitions(
+            Connection connection, Map<String, Map<String, String>> expectedSchemaTypes) throws SQLException {
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(
+                "SELECT table_name, column_name, data_type, character_maximum_length, is_nullable "
+                        + "FROM information_schema.columns WHERE table_schema = current_schema() "
+                        + "AND left(table_name, 4) = 'sec_'")) {
+            while (result.next()) {
+                String table = result.getString("table_name");
+                String column = result.getString("column_name");
+                Map<String, String> expectedTypes = expectedSchemaTypes.get(table);
+                String expectedType = expectedTypes == null ? null : expectedTypes.get(column);
+                String actualType = result.getString("data_type");
+                int length = result.getInt("character_maximum_length");
+                if (length > 0) {
+                    actualType += "(" + length + ")";
+                }
+                if (!Objects.equals(expectedType, actualType) || "YES".equals(result.getString("is_nullable"))) {
+                    throw new IllegalStateException("Invalid PostgreSQL security schema column "
+                            + table + "." + column + "; refusing to modify existing tables");
+                }
+            }
+        }
+    }
+
+    private static void validatePrimaryKeys(
+            Connection connection, Map<String, List<String>> expectedPrimaryKeys) throws SQLException {
+        Map<String, List<String>> primaryKeys = new LinkedHashMap<>();
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(
+                "SELECT constraints.table_name, key_columns.column_name FROM information_schema.table_constraints constraints "
+                        + "JOIN information_schema.key_column_usage key_columns "
+                        + "ON key_columns.constraint_catalog = constraints.constraint_catalog "
+                        + "AND key_columns.constraint_schema = constraints.constraint_schema "
+                        + "AND key_columns.constraint_name = constraints.constraint_name "
+                        + "AND key_columns.table_schema = constraints.table_schema "
+                        + "AND key_columns.table_name = constraints.table_name "
+                        + "WHERE constraints.table_schema = current_schema() "
+                        + "AND constraints.constraint_type = 'PRIMARY KEY' AND left(constraints.table_name, 4) = 'sec_' "
+                        + "ORDER BY constraints.table_name, key_columns.ordinal_position")) {
+            while (result.next()) {
+                primaryKeys.computeIfAbsent(result.getString("table_name"), ignored -> new ArrayList<>())
+                        .add(result.getString("column_name"));
+            }
+        }
+        if (!expectedPrimaryKeys.equals(primaryKeys)) {
+            throw new IllegalStateException("Invalid PostgreSQL security schema primary keys; refusing to modify existing tables");
+        }
+    }
+
+    private static void validateSchemaVersionCheck(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT pg_get_expr(constraint_definition.conbin, constraint_definition.conrelid) AS expression "
+                        + "FROM pg_constraint constraint_definition "
+                        + "JOIN pg_class relation ON relation.oid = constraint_definition.conrelid "
+                        + "JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace "
+                        + "WHERE namespace.nspname = current_schema() AND relation.relname = 'sec_schema_version' "
+                        + "AND constraint_definition.contype = 'c'")) {
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    String expression = result.getString("expression").replace("(", "").replace(")", "").trim();
+                    if ("singleton".equals(expression)) {
+                        return;
                     }
                 }
-                if (ensureSecuritySchema.get()) {
-                    for (String sequence : List.of("user", "group", "right", "role", "permission")) {
-                        try (PreparedStatement query = connection.prepareStatement("SELECT sequence_value FROM sec_sequences WHERE name = ?")) {
-                            query.setString(1, sequence);
-                            try (ResultSet result = query.executeQuery()) {
-                                if (!result.next()) {
-                                    try (PreparedStatement insert = connection.prepareStatement("INSERT INTO sec_sequences(name, sequence_value) VALUES (?, 0)")) {
-                                        insert.setString(1, sequence);
-                                        insert.executeUpdate();
-                                    }
-                                }
-                            }
-                        }
-                    }
+            }
+        }
+        throw new IllegalStateException("Missing PostgreSQL security schema singleton check; refusing to modify existing tables");
+    }
+
+    private static void validateLoginSessionUserIndex(Connection connection, int version) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() "
+                        + "AND tablename = 'sec_cli_sessions' AND indexname = 'sec_cli_sessions_user_id_idx' "
+                        + "AND indexdef LIKE '%(user_id)%'")) {
+            try (ResultSet result = statement.executeQuery()) {
+                boolean exists = result.next();
+                if (version >= 3 && !exists || version < 3 && exists) {
+                    throw new IllegalStateException("Invalid PostgreSQL CLI session user index for schema version "
+                            + version);
                 }
-                return null;
-            });
-        } finally {
-            initializing.remove();
+            }
+        }
+    }
+
+    private static Map<String, String> types(String... entries) {
+        if (entries.length % 2 != 0) {
+            throw new IllegalArgumentException("Schema types must be supplied as column/type pairs");
+        }
+        Map<String, String> types = new LinkedHashMap<>();
+        for (int index = 0; index < entries.length; index += 2) {
+            types.put(entries[index], entries[index + 1]);
+        }
+        return Map.copyOf(types);
+    }
+
+    private static int readSchemaVersion(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery("SELECT version FROM sec_schema_version WHERE singleton = TRUE")) {
+            if (!result.next()) {
+                throw new IllegalStateException("Missing PostgreSQL security schema version");
+            }
+            int version = result.getInt(1);
+            if (result.next()) {
+                throw new IllegalStateException("Multiple PostgreSQL security schema versions found");
+            }
+            return version;
         }
     }
 
@@ -603,6 +904,18 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     }
 
     @Override
+    public int revokeAllForUser(UserId userId) {
+        Objects.requireNonNull(userId, "userId must not be null");
+        return withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM sec_cli_sessions WHERE user_id = ?")) {
+                statement.setLong(1, userId.value());
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    @Override
     public Optional<String> currentToken() {
         return Optional.ofNullable(currentToken.get());
     }
@@ -628,6 +941,127 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     }
 
     private record TokenRecord(long userId, long expiresAt) {
+    }
+
+    @Override
+    public boolean isLocked(UserId userId, long nowMillis) {
+        Objects.requireNonNull(userId, "userId must not be null");
+        return withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT locked_until FROM sec_login_lockouts WHERE user_id = ?")) {
+                statement.setLong(1, userId.value());
+                try (ResultSet result = statement.executeQuery()) {
+                    if (!result.next()) {
+                        return false;
+                    }
+                    if (result.getLong(1) > nowMillis) {
+                        return true;
+                    }
+                }
+            }
+            try (PreparedStatement lockout = connection.prepareStatement(
+                    "DELETE FROM sec_login_lockouts WHERE user_id = ?")) {
+                lockout.setLong(1, userId.value());
+                lockout.executeUpdate();
+            }
+            try (PreparedStatement failures = connection.prepareStatement(
+                    "DELETE FROM sec_login_attempts WHERE user_id = ?")) {
+                failures.setLong(1, userId.value());
+                failures.executeUpdate();
+            }
+            return false;
+        });
+    }
+
+    @Override
+    public boolean recordFailure(
+            UserId userId,
+            long nowMillis,
+            long windowMillis,
+            int failureThreshold,
+            long lockoutMillis) {
+        Objects.requireNonNull(userId, "userId must not be null");
+        return withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
+                statement.setLong(1, 7_328_491_105_042_102L ^ userId.value());
+                statement.execute();
+            }
+            boolean expiredLockout = false;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT locked_until FROM sec_login_lockouts WHERE user_id = ? FOR UPDATE")) {
+                statement.setLong(1, userId.value());
+                try (ResultSet result = statement.executeQuery()) {
+                    if (result.next()) {
+                        if (result.getLong(1) > nowMillis) {
+                            return true;
+                        }
+                        expiredLockout = true;
+                    }
+                }
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM sec_login_lockouts WHERE user_id = ?")) {
+                statement.setLong(1, userId.value());
+                statement.executeUpdate();
+            }
+            if (expiredLockout) {
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "DELETE FROM sec_login_attempts WHERE user_id = ?")) {
+                    statement.setLong(1, userId.value());
+                    statement.executeUpdate();
+                }
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM sec_login_attempts WHERE user_id = ? AND failed_at <= ?")) {
+                statement.setLong(1, userId.value());
+                statement.setLong(2, nowMillis - windowMillis);
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO sec_login_attempts(user_id, failed_at) VALUES (?, ?)")) {
+                statement.setLong(1, userId.value());
+                statement.setLong(2, nowMillis);
+                statement.executeUpdate();
+            }
+            int count;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT COUNT(*) FROM sec_login_attempts WHERE user_id = ?")) {
+                statement.setLong(1, userId.value());
+                try (ResultSet result = statement.executeQuery()) {
+                    result.next();
+                    count = result.getInt(1);
+                }
+            }
+            if (count < failureThreshold) {
+                return false;
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO sec_login_lockouts(user_id, locked_until) VALUES (?, ?) "
+                            + "ON CONFLICT (user_id) DO UPDATE SET locked_until = EXCLUDED.locked_until")) {
+                statement.setLong(1, userId.value());
+                statement.setLong(2, Math.addExact(nowMillis, lockoutMillis));
+                statement.executeUpdate();
+            }
+            return true;
+        });
+    }
+
+    @Override
+    public void reset(UserId userId) {
+        Objects.requireNonNull(userId, "userId must not be null");
+        withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM sec_login_attempts WHERE user_id = ?")) {
+                statement.setLong(1, userId.value());
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM sec_login_lockouts WHERE user_id = ?")) {
+                statement.setLong(1, userId.value());
+                statement.executeUpdate();
+            }
+            return null;
+        });
     }
 
     @Override
@@ -832,9 +1266,6 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             }
         }
         try (Connection connection = dataSource.getConnection()) {
-            if (initializing.get()) {
-                return work.run(connection);
-            }
             boolean previousAutoCommit = connection.getAutoCommit();
             if (previousAutoCommit) {
                 connection.setAutoCommit(false);

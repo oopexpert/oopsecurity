@@ -17,6 +17,8 @@ import de.oopexpert.security.domain.service.UserValidation;
 import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.ClockPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
+import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
+import de.oopexpert.security.ports.outbound.SessionTokenPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
@@ -50,6 +52,8 @@ final class ServiceHarness {
     final SecurityAccessPolicy accessPolicy = mock(SecurityAccessPolicy.class);
     final AuditPort audit = mock(AuditPort.class);
     final ClockPort clock = mock(ClockPort.class);
+    final LoginAttemptTrackerPort loginAttempts = mock(LoginAttemptTrackerPort.class);
+    final SessionTokenPort sessionTokens = mock(SessionTokenPort.class);
     final UnitOfWorkPort unitOfWork = new UnitOfWorkPort() {
         @Override
         public <T> T execute(Supplier<T> work) {
@@ -84,6 +88,11 @@ final class ServiceHarness {
             accessPolicy,
             audit,
             clock,
-            unitOfWork);
+            unitOfWork,
+            loginAttempts,
+            5,
+            java.time.Duration.ofMinutes(15),
+            java.time.Duration.ofMinutes(15),
+            sessionTokens);
     }
 }

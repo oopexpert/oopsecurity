@@ -1,5 +1,7 @@
 package de.oopexpert.security.ports.outbound;
 
+import de.oopexpert.security.domain.model.ids.UserId;
+
 import java.time.Duration;
 import java.util.Optional;
 
@@ -11,6 +13,8 @@ public interface SessionTokenPort {
     boolean authenticate(String token);
 
     void revoke(String token);
+
+    int revokeAllForUser(UserId userId);
 
     Optional<String> currentToken();
 }

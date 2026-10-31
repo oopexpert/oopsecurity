@@ -116,6 +116,9 @@ class UseCaseProtectionTest {
         if (type == SecuredObjectId.class) {
             return new SecuredObjectId(1, "test.Type");
         }
+        if (type == String.class) {
+            return SecuritySystem.class.getName();
+        }
         if (type == Class.class) {
             return SecuritySystem.class;
         }
@@ -124,6 +127,9 @@ class UseCaseProtectionTest {
         }
         if (type == DeleteGroupCommand.class) {
             return new DeleteGroupCommand(null);
+        }
+        if (type == de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand.class) {
+            return new de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand(null);
         }
         if (type == RenameGroupCommand.class) {
             return new RenameGroupCommand(null, null);

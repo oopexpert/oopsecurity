@@ -113,6 +113,42 @@ class PostgresCliProcessIntegrationTest {
         assertFalse(demo.stdout().contains("alice darf READ"));
     }
 
+    @Test
+    void revokesAllCliTokensForUserAcrossSeparateProcesses() throws Exception {
+        ProcessResult login = invoke("--json", "--session", "login", "security_admin", INITIAL_PASSWORD + "\n");
+        assertEquals(0, login.exitCode(), login.stderr());
+        ProcessResult changePassword = invoke("--json", "--session", "passwd",
+                INITIAL_PASSWORD + "\n" + CHANGED_PASSWORD + "\n");
+        assertEquals(0, changePassword.exitCode(), changePassword.stderr());
+
+        ProcessResult createUser = invoke("--json", "--session", "create-user", "revoke_user", "revoke-user-secret\n");
+        assertEquals(0, createUser.exitCode(), createUser.stderr());
+        assertTrue(createUser.stdout().contains("\"value\":2"), createUser.stdout());
+
+        ProcessResult createUserContext = invoke("--json", "config", "set-context", "revoke-user", JDBC_URL, "");
+        assertEquals(0, createUserContext.exitCode(), createUserContext.stderr());
+        ProcessResult userLogin = invoke("--json", "--session", "login", "revoke_user", "revoke-user-secret\n");
+        assertEquals(0, userLogin.exitCode(), userLogin.stderr());
+        ProcessResult switchToAdminContext = invoke("--json", "config", "use-context", "process-test", "");
+        assertEquals(0, switchToAdminContext.exitCode(), switchToAdminContext.stderr());
+
+        ProcessResult revoke = invoke("--json", "--session", "revoke-user-sessions", "2", "");
+        assertEquals(0, revoke.exitCode(), revoke.stderr());
+        assertTrue(revoke.stdout().contains("\"revokedCount\":1"), revoke.stdout());
+
+        ProcessResult switchToRevokedUserContext = invoke("--json", "config", "use-context", "revoke-user", "");
+        assertEquals(0, switchToRevokedUserContext.exitCode(), switchToRevokedUserContext.stderr());
+        ProcessResult revokedUserCall = invoke("--json", "--session", "users", "");
+        assertEquals(1, revokedUserCall.exitCode());
+        assertJsonEnvelope(revokedUserCall.stdout(), false);
+
+        ProcessResult switchBackToAdminContext = invoke("--json", "config", "use-context", "process-test", "");
+        assertEquals(0, switchBackToAdminContext.exitCode(), switchBackToAdminContext.stderr());
+        ProcessResult adminCall = invoke("--json", "--session", "users", "");
+        assertEquals(0, adminCall.exitCode(), adminCall.stderr());
+        assertJsonEnvelope(adminCall.stdout(), true);
+    }
+
     private static ProcessResult invoke(String... commandAndInput) throws Exception {
         String input = commandAndInput[commandAndInput.length - 1];
         List<String> command = new ArrayList<>();

@@ -36,6 +36,7 @@ import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
+import de.oopexpert.security.ports.inbound.view.SecuredObjectView;
 import de.oopexpert.security.ports.inbound.view.UserView;
 
 import java.util.List;
@@ -257,9 +258,9 @@ class SecurityApplicationServicePermissionTest {
         when(h.authorizationPolicy.isPermitted(eq(alice), eq(read), eq(target(1)), any(), any())).thenReturn(true);
         when(h.securedObjectResolver.resolve(permittedId)).thenReturn(Optional.<SecuredObject>of(permittedSystem));
 
-        List<SecuredObject> result = h.service.getPermittedSecuredObjects(ALICE_ID, READ_ID, SecuritySystem.class);
+        var result = h.service.getPermittedSecuredObjects(ALICE_ID, READ_ID, SecuritySystem.class);
 
-        assertEquals(List.<SecuredObject>of(permittedSystem), result);
+        assertEquals(List.of(new SecuredObjectView(permittedId)), result);
     }
 
     @Test
@@ -291,7 +292,9 @@ class SecurityApplicationServicePermissionTest {
         when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
         when(h.permissionRepository.findAll()).thenReturn(List.of(permission(1, alice, read, id)));
         when(h.authorizationPolicy.isPermitted(eq(alice), eq(read), eq(id), any(), any())).thenReturn(true);
-        when(h.securedObjectResolver.resolve(id)).thenReturn(Optional.of(mock(SecuredObject.class)));
+        SecuredObject otherType = mock(SecuredObject.class);
+        when(otherType.getTypeId()).thenReturn("test.OtherType");
+        when(h.securedObjectResolver.resolve(id)).thenReturn(Optional.of(otherType));
 
         assertTrue(h.service.getPermittedSecuredObjects(ALICE_ID, READ_ID, SecuritySystem.class).isEmpty());
     }

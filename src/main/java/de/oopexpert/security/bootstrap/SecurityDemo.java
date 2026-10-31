@@ -1,6 +1,5 @@
 package de.oopexpert.security.bootstrap;
 
-import de.oopexpert.security.domain.model.LoginSession;
 import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.ports.inbound.SecurityUseCase;
 import de.oopexpert.security.ports.inbound.command.AddMemberCommand;
@@ -30,7 +29,7 @@ public final class SecurityDemo {
         SecurityUseCase useCase = assembly.useCase();
 
         String initialPassword = assembly.initialAdminPassword().orElseThrow();
-        LoginSession login = useCase.login(new LoginCommand(
+        var login = useCase.login(new LoginCommand(
                 SecurityDefaults.ADMIN_USERNAME,
                 initialPassword));
         if (!json) System.out.println("Angemeldet als " + login.username());

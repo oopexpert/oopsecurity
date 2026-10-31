@@ -131,6 +131,21 @@ class AccessGuardTest {
     }
 
     @Test
+    void requireAdministratorChecksAdminStatusRatherThanActionPermission() {
+        GuardHarness h = new GuardHarness();
+        User alice = h.login(user(1, "alice"));
+        when(h.policy.isAdministrator(eq(alice), eq(ROOT), any(), any())).thenReturn(false);
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.guard.requireAdministrator(SecurityAction.USER_CLI_SESSIONS_REVOKE, ROOT));
+
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(h.audit).record(event.capture());
+        assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
+        assertEquals("USER_CLI_SESSIONS_REVOKE", event.getValue().action());
+    }
+
+    @Test
     void requireWithoutLoginIsAuditedAsDeniedWithoutPrincipal() {
         GuardHarness h = new GuardHarness();
         when(h.session.get()).thenReturn(Optional.empty());

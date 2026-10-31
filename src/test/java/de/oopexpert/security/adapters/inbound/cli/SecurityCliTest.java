@@ -7,7 +7,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import de.oopexpert.security.domain.model.LoginSession;
 import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.ids.GroupId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
@@ -16,7 +15,9 @@ import de.oopexpert.security.ports.inbound.SecurityUseCase;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
 import de.oopexpert.security.ports.inbound.command.LoginCommand;
 import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
+import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
 import de.oopexpert.security.ports.inbound.view.UserView;
+import de.oopexpert.security.ports.inbound.view.LoginSessionView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -54,7 +55,7 @@ class SecurityCliTest {
     @Test
     void loginReadsPasswordWithoutIncludingItInOutput() {
         SecurityUseCase useCase = mock(SecurityUseCase.class);
-        when(useCase.login(any())).thenReturn(new LoginSession(new UserId(5), "alice", 100L));
+        when(useCase.login(any())).thenReturn(new LoginSessionView(new UserId(5), "alice", 100L));
         when(useCase.getUsers()).thenReturn(List.of());
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
@@ -148,7 +149,7 @@ class SecurityCliTest {
     @Test
     void jsonPasswordCommandHasNoTextPromptOrOutput() {
         SecurityUseCase useCase = mock(SecurityUseCase.class);
-        when(useCase.login(any())).thenReturn(new LoginSession(new UserId(5), "alice", 100L));
+        when(useCase.login(any())).thenReturn(new LoginSessionView(new UserId(5), "alice", 100L));
         when(useCase.getUsers()).thenReturn(List.of());
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
@@ -163,5 +164,35 @@ class SecurityCliTest {
         assertTrue(json.endsWith("}"));
         assertFalse(json.contains("Passwort"));
         assertFalse(json.contains("secret123"));
+    }
+
+    @Test
+    void revokeUserSessionsShowsCountWithoutTokenData() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.revokeUserCliSessions(any())).thenReturn(
+                new de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView(new UserId(7), 3));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        new SecurityCli(useCase, ROOT).run(new Scanner("revoke-user-sessions 7\nquit\n"), output);
+
+        verify(useCase).revokeUserCliSessions(new RevokeUserCliSessionsCommand(new UserId(7)));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("3 CLI-Sitzungstoken widerrufen"));
+        assertFalse(bytes.toString(StandardCharsets.UTF_8).contains("bearer"));
+    }
+
+    @Test
+    void jsonRevokeUserSessionsReturnsStructuredCount() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.revokeUserCliSessions(any())).thenReturn(
+                new de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView(new UserId(7), 2));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        int exitCode = new SecurityCli(useCase, ROOT, true)
+                .runCommand(List.of("revoke-user-sessions", "7"), new Scanner(""), output);
+
+        assertTrue(exitCode == 0);
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("\"revokedCount\":2"));
     }
 }

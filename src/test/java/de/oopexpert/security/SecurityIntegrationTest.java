@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryIdGenerator;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryLoginAttemptTracker;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
@@ -78,9 +79,11 @@ import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
+import de.oopexpert.security.ports.inbound.view.LoginSessionView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
 import de.oopexpert.security.ports.inbound.view.RightView;
 import de.oopexpert.security.ports.inbound.view.RoleView;
+import de.oopexpert.security.ports.inbound.view.SecuredObjectView;
 import de.oopexpert.security.ports.inbound.view.UserView;
 import de.oopexpert.security.testsupport.FastPasswordHasher;
 
@@ -108,7 +111,7 @@ class SecurityIntegrationTest {
         SecurityUseCase useCase = assembly.useCase();
         String initial = assembly.initialAdminPassword().orElseThrow();
 
-        LoginSession session = useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, initial));
+        LoginSessionView session = useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, initial));
 
         assertEquals(SecurityDefaults.ADMIN_USERNAME, session.username());
         assertEquals(session, useCase.currentLogin().orElseThrow());
@@ -135,6 +138,26 @@ class SecurityIntegrationTest {
                 SecurityDefaults.ADMIN_USERNAME,
                 "wrong")));
         assertThrows(LoginException.class, () -> useCase.login(new LoginCommand("ghost", "wrong")));
+        assertTrue(useCase.currentLogin().isEmpty());
+    }
+
+    @Test
+    void configuredLoginFailuresLockAccountUntilLockoutExpires() {
+        SecurityAssembly assembly = SecurityAssembly.create(SecurityConfig.defaults()
+                .withInitialAdminPassword(INITIAL_PASSWORD)
+                .withPasswordHasher(new FastPasswordHasher())
+                .withLoginFailureThreshold(2)
+                .withLoginFailureWindow(java.time.Duration.ofSeconds(30))
+                .withLoginLockoutDuration(java.time.Duration.ofSeconds(30)));
+        SecurityUseCase useCase = assembly.useCase();
+        useCase.logout();
+
+        assertThrows(LoginException.class,
+                () -> useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, "wrong-one")));
+        assertThrows(LoginException.class,
+                () -> useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, "wrong-two")));
+        assertThrows(LoginException.class,
+                () -> useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, INITIAL_PASSWORD)));
         assertTrue(useCase.currentLogin().isEmpty());
     }
 
@@ -343,7 +366,12 @@ class SecurityIntegrationTest {
                 accessPolicy,
                 audit,
                 clock,
-                unitOfWork);
+                unitOfWork,
+                new InMemoryLoginAttemptTracker(),
+                5,
+                java.time.Duration.ofMinutes(15),
+                java.time.Duration.ofMinutes(15),
+                null);
         SecuritySeeder seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork);
         seeder.seed(root, ADMIN_PASSWORD);
 
@@ -527,7 +555,7 @@ class SecurityIntegrationTest {
         useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), read.authorityId(), objectId));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), read.authorityId(), objectId));
-        assertEquals(List.of(object), useCase.getPermittedSecuredObjects(
+        assertEquals(List.of(new SecuredObjectView(objectId)), useCase.getPermittedSecuredObjects(
                 alice.subjectId(), read.authorityId(), TestSecuredObject.class));
 
         useCase.unregisterSecuredObject(new UnregisterSecuredObjectCommand(objectId));
@@ -552,7 +580,7 @@ class SecurityIntegrationTest {
         UserView alice = useCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         RightView read = useCase.createRight(new CreateRightCommand("OBJECT_READ_RESTART"));
         useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), read.authorityId(), objectId));
-        assertEquals(List.of(object), useCase.getPermittedSecuredObjects(
+        assertEquals(List.of(new SecuredObjectView(objectId)), useCase.getPermittedSecuredObjects(
                 alice.subjectId(), read.authorityId(), TestSecuredObject.class));
 
         SecurityAssembly restarted = adminAssembly(resolver);
@@ -562,7 +590,7 @@ class SecurityIntegrationTest {
         restartedUseCase.registerSecuredObject(new RegisterSecuredObjectCommand(new TestSecuredObject(710)));
         restartedUseCase.grantPermission(new GrantPermissionCommand(
                 restartedAlice.subjectId(), restartedRead.authorityId(), objectId));
-        assertEquals(List.of(object), restartedUseCase.getPermittedSecuredObjects(
+        assertEquals(List.of(new SecuredObjectView(objectId)), restartedUseCase.getPermittedSecuredObjects(
                 restartedAlice.subjectId(), restartedRead.authorityId(), TestSecuredObject.class));
     }
 
@@ -823,13 +851,13 @@ class SecurityIntegrationTest {
         RightView read = useCase.createRight(new CreateRightCommand("READ"));
         useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), read.authorityId(), root));
 
-        List<SecuredObject> permitted = useCase.getPermittedSecuredObjects(
+        List<SecuredObjectView> permitted = useCase.getPermittedSecuredObjects(
                 alice.subjectId(),
                 read.authorityId(),
                 SecuritySystem.class);
 
         assertEquals(1, permitted.size());
-        assertEquals(root, SecuredObjectId.of(permitted.get(0)));
+        assertEquals(root, permitted.get(0).id());
     }
 
     @Test

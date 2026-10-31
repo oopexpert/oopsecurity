@@ -16,6 +16,7 @@ import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 import de.oopexpert.security.domain.model.exception.LoginException;
 import de.oopexpert.security.domain.model.exception.NotFoundException;
 import de.oopexpert.security.domain.model.exception.SecurityDomainException;
+import de.oopexpert.security.domain.model.exception.SessionTokenUnavailableException;
 import de.oopexpert.security.domain.model.exception.SecuredObjectAlreadyRegisteredException;
 import de.oopexpert.security.domain.model.exception.SystemObjectProtectedException;
 import de.oopexpert.security.domain.model.exception.UserAlreadyExistsException;
@@ -54,14 +55,20 @@ import de.oopexpert.security.ports.inbound.command.DeleteRoleCommand;
 import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
+import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
+import de.oopexpert.security.ports.inbound.view.LoginSessionView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
 import de.oopexpert.security.ports.inbound.view.RightView;
 import de.oopexpert.security.ports.inbound.view.RoleView;
+import de.oopexpert.security.ports.inbound.view.SecuredObjectView;
 import de.oopexpert.security.ports.inbound.view.UserView;
+import de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView;
 import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.ClockPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
+import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
+import de.oopexpert.security.ports.outbound.SessionTokenPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
@@ -79,6 +86,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.time.Duration;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
@@ -106,6 +114,11 @@ public final class SecurityApplicationService implements SecurityUseCase {
     private final AuditPort audit;
     private final ClockPort clock;
     private final UnitOfWorkPort unitOfWork;
+    private final LoginAttemptTrackerPort loginAttempts;
+    private final int loginFailureThreshold;
+    private final long loginFailureWindowMillis;
+    private final long loginLockoutMillis;
+    private final SessionTokenPort sessionTokens;
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private volatile String dummyPasswordHash;
@@ -127,7 +140,12 @@ public final class SecurityApplicationService implements SecurityUseCase {
             SecurityAccessPolicy accessPolicy,
             AuditPort audit,
             ClockPort clock,
-            UnitOfWorkPort unitOfWork) {
+            UnitOfWorkPort unitOfWork,
+            LoginAttemptTrackerPort loginAttempts,
+            int loginFailureThreshold,
+            Duration loginFailureWindow,
+            Duration loginLockoutDuration,
+            SessionTokenPort sessionTokens) {
         this.userRepository = Objects.requireNonNull(userRepository);
         this.rightRepository = Objects.requireNonNull(rightRepository);
         this.permissionRepository = Objects.requireNonNull(permissionRepository);
@@ -145,6 +163,14 @@ public final class SecurityApplicationService implements SecurityUseCase {
         this.audit = Objects.requireNonNull(audit);
         this.clock = Objects.requireNonNull(clock);
         this.unitOfWork = Objects.requireNonNull(unitOfWork);
+        this.loginAttempts = Objects.requireNonNull(loginAttempts);
+        if (loginFailureThreshold <= 0) {
+            throw new IllegalArgumentException("loginFailureThreshold must be positive");
+        }
+        this.loginFailureThreshold = loginFailureThreshold;
+        this.loginFailureWindowMillis = positiveMillis(loginFailureWindow, "loginFailureWindow");
+        this.loginLockoutMillis = positiveMillis(loginLockoutDuration, "loginLockoutDuration");
+        this.sessionTokens = sessionTokens;
     }
 
     // ---- Benutzer ----
@@ -237,6 +263,36 @@ public final class SecurityApplicationService implements SecurityUseCase {
             }
 
             userRepository.delete(user);
+        });
+    }
+
+    @Override
+    public RevokedUserCliSessionsView revokeUserCliSessions(RevokeUserCliSessionsCommand command) {
+        return write(() -> {
+            guard.requireAdministrator(SecurityAction.USER_CLI_SESSIONS_REVOKE, rootTarget);
+            Objects.requireNonNull(command, "command must not be null");
+            UserId userId = Objects.requireNonNull(command.userId(), "userId must not be null");
+            User user = userRepository.findUserById(userId).orElseThrow(() -> {
+                User actor = guard.principal();
+                audit.record(new AuditEvent(
+                        clock.currentTimeMillis(),
+                        actor.getName(),
+                        SecurityAction.USER_CLI_SESSIONS_REVOKE.name(),
+                        "User#" + userId.value(),
+                        AuditEvent.Outcome.FAILURE));
+                return new NotFoundException("User", userId);
+            });
+            if (sessionTokens == null) {
+                throw new SessionTokenUnavailableException();
+            }
+            int revokedCount = sessionTokens.revokeAllForUser(userId);
+            audit.record(new AuditEvent(
+                    clock.currentTimeMillis(),
+                    guard.principal().getName(),
+                    SecurityAction.USER_CLI_SESSIONS_REVOKE.name(),
+                    "User#" + user.getId() + "; revokedCount=" + revokedCount,
+                    AuditEvent.Outcome.SUCCESS));
+            return new RevokedUserCliSessionsView(userId, revokedCount);
         });
     }
 
@@ -905,7 +961,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
     }
 
     @Override
-    public List<SecuredObject> getPermittedSecuredObjects(
+    public List<SecuredObjectView> getPermittedSecuredObjects(
             SubjectId subjectId,
             AuthorityId authorityId,
             Class<? extends SecuredObject> securedObjectType) {
@@ -917,7 +973,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
             List<Group> allGroups = userRepository.findAllGroups();
             List<Permission> allPermissions = permissionRepository.findAll();
 
-            Map<SecuredObjectId, SecuredObject> permitted = new LinkedHashMap<>();
+            Map<SecuredObjectId, SecuredObjectView> permitted = new LinkedHashMap<>();
             for (Permission permission : allPermissions) {
                 SecuredObjectId target = permission.getTarget();
                 if (!target.typeId().equals(securedObjectType.getName())) {
@@ -928,7 +984,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
                 }
                 securedObjectResolver.resolve(target)
                         .filter(securedObjectType::isInstance)
-                        .ifPresent(securedObject -> permitted.put(target, securedObject));
+                        .ifPresent(securedObject -> permitted.put(target, new SecuredObjectView(target)));
             }
             return new ArrayList<>(permitted.values());
         });
@@ -954,19 +1010,26 @@ public final class SecurityApplicationService implements SecurityUseCase {
     // ---- Anmeldung (offen) ----
 
     @Override
-    public LoginSession login(LoginCommand command) {
+    public LoginSessionView login(LoginCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         Optional<User> found = read(() -> userRepository.findUserByUsername(command.username()));
 
-        // Der Hash wird auch fuer unbekannte Benutzer berechnet, damit die Antwortzeit nichts verraet.
-        String storedHash = found.map(User::getPasswordHash).orElseGet(this::dummyHash);
+        long now = clock.currentTimeMillis();
+        User user = found.orElse(null);
+        boolean locked = user != null && loginAttempts.isLocked(new UserId(user.getId()), now);
+        // Unbekannte und gesperrte Konten verwenden denselben Dummy-Hash, damit keine Kontoinformationen sichtbar werden.
+        String storedHash = user == null || locked ? dummyHash() : user.getPasswordHash();
         boolean matches = passwordHasher.matches(command.password(), storedHash);
-        if (found.isEmpty() || !matches) {
+        if (user == null || locked || !matches) {
+            if (user != null && !locked) {
+                loginAttempts.recordFailure(new UserId(user.getId()), now,
+                        loginFailureWindowMillis, loginFailureThreshold, loginLockoutMillis);
+            }
             audit(command.username(), "LOGIN", AuditEvent.Outcome.FAILURE);
             throw new LoginException();
         }
 
-        User user = found.get();
+        loginAttempts.reset(new UserId(user.getId()));
         if (passwordHasher.needsRehash(storedHash)) {
             write(() -> {
                 user.setPasswordHash(passwordHasher.hash(command.password()));
@@ -981,12 +1044,16 @@ public final class SecurityApplicationService implements SecurityUseCase {
                 clock.currentTimeMillis());
         session.set(loginSession);
         audit(user.getName(), "LOGIN", AuditEvent.Outcome.SUCCESS);
-        return loginSession;
+        return toView(loginSession);
     }
 
     @Override
-    public Optional<LoginSession> currentLogin() {
-        return session.get();
+    public Optional<LoginSessionView> currentLogin() {
+        return session.get().map(SecurityApplicationService::toView);
+    }
+
+    private static LoginSessionView toView(LoginSession session) {
+        return new LoginSessionView(session.userId(), session.username(), session.loginTimestamp());
     }
 
     @Override
@@ -1024,6 +1091,21 @@ public final class SecurityApplicationService implements SecurityUseCase {
             dummyPasswordHash = hash;
         }
         return hash;
+    }
+
+    private static long positiveMillis(Duration duration, String name) {
+        if (duration == null || duration.isZero() || duration.isNegative()) {
+            throw new IllegalArgumentException(name + " must be positive");
+        }
+        try {
+            long millis = duration.toMillis();
+            if (millis <= 0) {
+                throw new IllegalArgumentException(name + " must be at least one millisecond");
+            }
+            return millis;
+        } catch (ArithmeticException failure) {
+            throw new IllegalArgumentException(name + " is too large", failure);
+        }
     }
 
     private void audit(String principal, String action, AuditEvent.Outcome outcome) {

@@ -2,6 +2,14 @@
 
 Java-17-Bibliothek zur Verwaltung von Benutzern, Gruppen, Rollen und Rechten, inklusive interaktiver Kommandozeile (CLI).
 
+## Release-Hinweise
+
+### Unreleased
+
+- PostgreSQL-Schema-Version 3 wird beim Start auf erwartete Typen, Laengen und Constraints geprueft. Gueltige Version-1- und Version-2-Schemata werden transaktional migriert; fehlerhafte, unversionierte oder nicht unterstuetzte `sec_*`-Schemata werden ohne automatische Reparatur abgelehnt. Vor dem Upgrade Backup anlegen und fuer unversionierte Bestaende manuelle Migration oder Neuaufsetzung planen.
+- Administratoren koennen mit `revoke-user-sessions <userId>` alle CLI-Sitzungstoken eines Benutzers widerrufen. Tokenzeilen werden sofort entfernt; bereits laufende Thread-lokale Operationen werden nicht unterbrochen.
+- `SecurityUseCase.login`/`currentLogin` und `getPermittedSecuredObjects` geben `LoginSessionView` bzw. `SecuredObjectView` statt Domain-Objekten zurueck. Consumer, die die bisherigen konkreten Domain-Rueckgabetypen verwendeten, muessen ihre Aufrufer anpassen und neu kompilieren. Diese Aenderung erfolgt in der Vor-1.0-Entwicklung.
+
 - Keine externen Abhaengigkeiten (nur JDK)
 - Hexagonale Architektur (Ports and Adapters)
 - Passwoerter werden ausschliesslich gehasht gespeichert (PBKDF2, 600.000 Iterationen, automatischer Rehash beim Login)
@@ -16,6 +24,8 @@ Java-17-Bibliothek zur Verwaltung von Benutzern, Gruppen, Rollen und Rechten, in
 - **Berechtigungen**: Rollen oder Rechte an Benutzer oder Gruppen auf einem geschuetzten Objekt vergeben und entziehen
 - **Pruefung**: direkte und effektive Berechtigungen (inkl. Vererbung ueber Gruppen- und Rollenhierarchien)
 - **Anmeldung**: Login, Logout, aktuelle Sitzung und Passwortwechsel (`changeOwnPassword`)
+- **CLI-Sitzungen**: Administratoren koennen mit `revoke-user-sessions <userId>` alle CLI-Token eines Benutzers widerrufen.
+- **Anmeldeschutz**: Nach fuenf fehlgeschlagenen Versuchen innerhalb von 15 Minuten wird ein Konto fuer 15 Minuten gesperrt; Werte sind ueber `SecurityConfig` anpassbar.
 - **Administrator-Schutz**: Der letzte Administrator kann weder geloescht werden noch sein Admin-Recht verlieren (auch nicht durch Gruppen- oder Rollenaenderungen)
 - **Selbstabsicherung**: Jede Verwaltungsoperation prueft Anmeldung und Recht; Entscheidungen und Logins werden protokolliert (`System.Logger` `de.oopexpert.security.audit`)
 
@@ -93,6 +103,7 @@ check <user|group> <subjectId> <right|role> <authorityId> [targetId targetType]
 login <username>
 passwd
 logout | whoami
+revoke-user-sessions <userId>
 help | quit
 ```
 
@@ -100,31 +111,30 @@ Ohne Anmeldung sind nur `login`, `logout` und `whoami` nutzbar.
 
 ## Verwendung als Bibliothek
 
+Die Bibliothek ist fuer Java 17 ausgelegt und hat keine Runtime-Dependencies. Der folgende Ablauf ist als Consumer-artiger Integrationstest unter `src/test/java/de/oopexpert/security/consumer/LibraryConsumerQuickstartTest.java` ausgefuehrt und kann mit `mvn -Dtest=LibraryConsumerQuickstartTest test` geprueft werden. Er verwendet die oeffentliche Assembly-, Use-Case-, Command- und View-API sowie `SecurityDefaults` aus `domain.model` als Konstante fuer den Seed-Administrator:
+
 ```java
-SecurityAssembly assembly = SecurityAssembly.create();
+SecurityAssembly assembly = SecurityAssembly.create(SecurityConfig.defaults()
+        .withInitialAdminPassword("initial-admin-password"));
 SecurityUseCase useCase = assembly.useCase();
 
-String initial = assembly.initialAdminPassword().orElseThrow();
-useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, initial));
-useCase.changeOwnPassword(new ChangeOwnPasswordCommand(initial, "ein-neues-passwort"));
+LoginSessionView login = useCase.login(new LoginCommand(
+        SecurityDefaults.ADMIN_USERNAME, "initial-admin-password"));
+useCase.changeOwnPassword(new ChangeOwnPasswordCommand(
+        "initial-admin-password", "ein-neues-passwort"));
 
-UserView alice = useCase.createUser(new CreateUserCommand("alice", "secret123"));
-GroupView team = useCase.createGroup(new CreateGroupCommand("team"));
-useCase.addMember(new AddMemberCommand(team.id(), alice.subjectId()));
-
-RightView read = useCase.createRight(new CreateRightCommand("READ"));
-RoleView reader = useCase.createRole(new CreateRoleCommand("Reader"));
-useCase.addRightToRole(new AddRightToRoleCommand(reader.id(), read.authorityId()));
-
-useCase.grantPermission(new GrantPermissionCommand(
-        team.subjectId(), reader.authorityId(), assembly.rootTarget()));
+UserView alice = useCase.createUser(new CreateUserCommand("alice", "alice-secret"));
+RightView read = useCase.createRight(new CreateRightCommand("DOCUMENT_READ"));
+useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), read.authorityId(), assembly.rootTarget()));
 
 boolean permitted = useCase.hasPermission(
         alice.subjectId(), read.authorityId(), assembly.rootTarget());
 // permitted == true
 ```
 
-Der Use Case liefert unveraenderliche Views (`UserView`, `GroupView`, `RoleView`, `RightView`, `PermissionView`); Passwort-Hashes und veraenderliche Domain-Objekte verlassen die Anwendung nicht. Die Sitzung gilt je Thread (`ThreadLocal`).
+Der Use Case liefert unveraenderliche Views (`UserView`, `GroupView`, `RoleView`, `RightView`, `PermissionView`, `LoginSessionView`, `SecuredObjectView`). Passwoerter werden nur als Eingaben angenommen; Passwort-Hashes und veraenderliche Domain-Objekte werden nicht zurueckgegeben. `getPermittedSecuredObjects` liefert stabile `SecuredObjectView`-IDs; die Consumer-Anwendung laedt die zugehoerigen Business-Objekte aus ihrem eigenen Repository. Die oeffentlichen Signaturen verwenden ausserdem typisierte IDs und `SecuredObject` als Zieltyp; diese benoetigten Typen liegen im Package `domain.model` und gehoeren damit ebenfalls zur Consumer-API. Die Sitzung gilt je Thread (`ThreadLocal`), weshalb die Bibliothek damit keinen verteilten Web-Session-Dienst bereitstellt.
+
+Die Rueckgaben von `login`/`currentLogin` und `getPermittedSecuredObjects` sind `LoginSessionView` bzw. `SecuredObjectView`. Diese Werte ersetzen die vorherigen Domain-Rueckgabetypen und sind fuer Consumer, die diese konkreten Rueckgabetypen verwendet haben, eine inkompatible API-Aenderung. Die Bibliothek ist derzeit `0.0.1-SNAPSHOT` und vor Version 1.0; es besteht keine Zusage binaerer oder quelltextlicher Kompatibilitaet. Bei Releases muessen inkompatible Aenderungen in den Release-Hinweisen benannt werden; Consumer muessen gegen die neue Version neu kompilieren und gegebenenfalls Rueckgabetypen anpassen.
 
 Gruppen koennen selbst Permission-Ziele sein. Eine GroupMaintainer-Permission wird auf der konkreten Gruppe vergeben, z. B. als `new SecuredObjectId(team.id().value(), Group.class.getName())`; dadurch gilt sie nur fuer diese Gruppe. Der Group-Maintainer benoetigt passende `GROUP_MEMBER_ADD`, `GROUP_MEMBER_REMOVE` bzw. `GROUP_READ`-Rechte fuer die jeweilige Gruppe.
 
@@ -140,7 +150,9 @@ SecurityAssembly assembly = SecurityAssembly.create(SecurityConfig.defaults()
 
 Der Resolver ist fuer die Existenz und das Laden der Business-Entitaet zustaendig. `registerSecuredObject`/`unregisterSecuredObject` markieren nur, ob deren ID als Sicherheitsziel freigegeben ist; das Sicherheitsmodul speichert oder loescht die Business-Entitaet nicht. Der Resolver muss seine `typeId`/ID-Abbildung ueber Neustarts stabil halten und beim Registrieren eine passende kanonische Instanz liefern. Fehlende Business-Objekte muessen als `Optional.empty()` aufgeloest werden. `SecuritySystem` und Gruppen werden intern vom Security-System aufgeloest.
 
-Ein vollstaendiges Beispiel steht in `SecurityDemo`.
+Der Consumer stellt bei PostgreSQL den JDBC-Treiber und eine `DataSource` selbst bereit. PostgreSQL initialisiert eine leere Datenbank mit Schema-Version 3; vorhandene unversionierte oder nicht unterstuetzte `sec_*`-Schemata werden fail-closed abgelehnt (Details siehe [Persistenz- und Transaktionsvertraege](#persistenz--und-transaktionsvertraege)).
+
+Ein CLI-orientiertes Beispiel steht in `SecurityDemo`; der Consumer-Quickstart oben ist unabhaengig von der CLI und wird in jedem normalen Maven-Testlauf ausgefuehrt.
 
 ## Selbstabsicherung
 
@@ -198,7 +210,19 @@ SecurityAssembly assembly = SecurityAssembly.create(SecurityConfig.defaults()
         .withDataSource(postgresDataSource, businessObjectResolver));
 ```
 
-`PostgresSecurityStore` legt beim Erzeugen ein kleines PostgreSQL-Schema an (`sec_users`, `sec_groups`, `sec_rights`, `sec_roles`, `sec_permissions` und Beziehungstabellen). Schema-Migrationen sind noch nicht vorgesehen. Lokale Testdatenbank mit `docker compose -f docker-compose.postgres-test.yml up -d` starten und die echte PostgreSQL-Integrationssuite mit `mvn -o -Dsecurity.postgres.tests=true -Dtest=PostgresSecurityIntegrationTest test` ausfuehren. Die Tests leeren vor jedem Fall das `public`-Schema der konfigurierten Testdatenbank; verwende dafuer ausschliesslich die mitgelieferte lokale Testdatenbank. URL, Benutzer und Passwort sind ueber `SECURITY_POSTGRES_URL`, `SECURITY_POSTGRES_USER` und `SECURITY_POSTGRES_PASSWORD` konfigurierbar. Testcontainer mit `docker compose -f docker-compose.postgres-test.yml down` stoppen.
+`PostgresSecurityStore` verwaltet seine `sec_*`-Tabellen einschliesslich `sec_cli_sessions`, Login-Fehlversuchen und Sperren sowie den Versionsmarker `sec_schema_version`. Eine leere, kollisionsfreie PostgreSQL-Datenbank wird beim Erzeugen mit Schema-Version 3 initialisiert. Gueltige Schemas der Versionen 1 und 2 werden unter dem Advisory-Lock transaktional auf Version 3 migriert; Version 3 fuegt einen Index auf `sec_cli_sessions.user_id` fuer den gezielten Widerruf von Benutzersitzungen hinzu. Bei einem vorhandenen Schema prueft der Adapter Tabellen und Spalten sowie die erwarteten PostgreSQL-Typen und -Laengen, `NOT NULL`-Eigenschaften, Primaerschluessel und den Singleton-Check des Versionsmarkers. Ein Schema, das diese Struktur nicht erfuellt, ein vorhandener `sec_*`-Bestand ohne Versionsmarker sowie unbekannte oder nicht unterstuetzte Versionen werden abgelehnt; bei dieser Ablehnung werden vorhandene Tabellen und Daten nicht repariert oder veraendert. Es gibt keine automatische Uebernahme unversionierter Bestaende. Schema-Initialisierung und Migration laufen in einer Transaktion; parallele Starter werden serialisiert.
+
+Vor einem Bibliotheks-Upgrade ist ein konsistentes Backup der vom Adapter verwalteten Tabellen einschliesslich Versionsmarker anzulegen. Mit PostgreSQL-Werkzeugen kann das z. B. als benannte Sicherung erfolgen (Verbindungsparameter ueber die ueblichen `PGHOST`/`PGUSER`/`PGDATABASE`-Variablen setzen): `pg_dump --format=custom --no-owner --no-acl --table='sec_*' --table=security_login_attempt_id_seq --file=security-before-upgrade.dump`. Vor dem Upgrade die Wiederherstellbarkeit in einer getrennten Testdatenbank pruefen (z. B. `createdb security_restore_test` und `pg_restore --no-owner --no-acl --dbname=security_restore_test security-before-upgrade.dump`) und den Store gegen diese Datenbank starten. Beim eigentlichen Restore zuerst die Anwendung stoppen, die Tabellen in die vorgesehene Datenbank wiederherstellen und danach den Store starten; dieser validiert das Schema und migriert Version 1 bzw. 2 automatisch. Ein abgebrochener Versions-Upgrade wird transaktional zurueckgerollt. Ein Restore-Test gilt erst dann als erfolgreich, wenn Schema-Version, Laden vorhandener Sicherheitsdaten und ein Login-Pfad geprueft wurden. Wiederhergestellte Datenbanken muessen eine unterstuetzte Schema-Version enthalten; der Adapter repariert oder uebernimmt keine unversionierten Altbestaende. `sec_cli_sessions` enthaelt vertrauliche gehashte Tokens. Tokens aus einem Backup koennten zwischen Backup und Restore widerrufen worden sein und wuerden sonst wieder gueltig: nach dem Restore deshalb vor dem Wiederanlauf der Anwendung `DELETE FROM sec_cli_sessions;` ausfuehren. Externe Business-Objekte liegen ausserhalb dieses Backups und muessen durch die einbettende Anwendung wiederhergestellt werden. Audit-Ausgaben gehoeren nicht zum PostgreSQL-Schema und werden nicht durch dessen Transaktionen zurueckgerollt.
+
+Login-Sperren werden anhand der stabilen Benutzer-ID gezaehlt. Standardmaessig fuehren fuenf falsche Passwoerter in einem gleitenden 15-Minuten-Fenster zu 15 Minuten Sperre. `SecurityConfig.withLoginFailureThreshold(int)`, `withLoginFailureWindow(Duration)` und `withLoginLockoutDuration(Duration)` konfigurieren diese Werte. PostgreSQL-Assemblies teilen den Zustand ueber Tabellen; In-Memory-Zustand gilt fuer die Lebensdauer der Assembly. Unbekannte Benutzernamen werden nicht gespeichert, und unbekannte bzw. gesperrte Konten verwenden einen Dummy-Hash und dieselbe generische Login-Fehlermeldung. Die Sperre schuetzt pro Konto; die Bibliothek zaehlt keine Client-IP-Adressen.
+
+Lokale Testdatenbank mit `docker compose -f docker-compose.postgres-test.yml up -d` starten und die echte PostgreSQL-Integrationssuite mit folgendem PowerShell-Befehl ausfuehren:
+
+```powershell
+mvn -o '-Dsecurity.postgres.tests=true' '-Dtest=PostgresSecurityIntegrationTest' test
+```
+
+Die Tests leeren vor jedem Fall das `public`-Schema der konfigurierten Testdatenbank; verwende dafuer ausschliesslich die mitgelieferte lokale Testdatenbank. URL, Benutzer und Passwort sind ueber `SECURITY_POSTGRES_URL`, `SECURITY_POSTGRES_USER` und `SECURITY_POSTGRES_PASSWORD` konfigurierbar. Testcontainer mit `docker compose -f docker-compose.postgres-test.yml down` stoppen.
 
 Die In-Memory-Repositories bleiben die Referenz fuer die fachliche Semantik:
 

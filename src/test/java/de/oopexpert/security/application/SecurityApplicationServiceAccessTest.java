@@ -25,6 +25,7 @@ import de.oopexpert.security.domain.model.Permission;
 import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.Role;
 import de.oopexpert.security.domain.model.SecuredObject;
+import de.oopexpert.security.domain.model.SecuritySystem;
 import de.oopexpert.security.domain.model.SecurityAction;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.exception.AccessDeniedException;
@@ -56,6 +57,7 @@ import de.oopexpert.security.ports.inbound.command.RenameGroupCommand;
 import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
+import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.UserView;
 
@@ -112,6 +114,18 @@ class SecurityApplicationServiceAccessTest {
         assertThrows(AccessDeniedException.class, () -> h.service.deleteUser(new UserId(1)));
 
         verifyNoInteractions(h.userRepository, h.permissionRepository);
+    }
+
+    @Test
+    void revokeUserSessionsRequiresAdministratorBeforeLookingUpUserOrTokens() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).requireAdministrator(
+                eq(SecurityAction.USER_CLI_SESSIONS_REVOKE), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.revokeUserCliSessions(new RevokeUserCliSessionsCommand(new UserId(7))));
+
+        verifyNoInteractions(h.userRepository, h.sessionTokens);
     }
 
     @Test
@@ -405,7 +419,7 @@ class SecurityApplicationServiceAccessTest {
         assertThrows(AccessDeniedException.class,
                 () -> h.service.getPermission(ALICE_ID, READ_ID, target(1)));
         assertThrows(AccessDeniedException.class,
-                () -> h.service.getPermittedSecuredObjects(ALICE_ID, READ_ID, SecuredObject.class));
+                () -> h.service.getPermittedSecuredObjects(ALICE_ID, READ_ID, SecuritySystem.class));
     }
 
     @Test

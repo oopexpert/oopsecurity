@@ -5,6 +5,7 @@ import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionReposi
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryLoginAttemptTracker;
 import de.oopexpert.security.adapters.outbound.inmemory.SecuredObjectResolverRouter;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySession;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUserRepository;
@@ -30,6 +31,7 @@ import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.BusinessObjectResolverPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
+import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.SecuredObjectResolverPort;
@@ -85,6 +87,7 @@ public final class SecurityAssembly {
         SecuredObjectResolverPort securedObjectResolver;
         IdGeneratorPort idGenerator;
         UnitOfWorkPort unitOfWork;
+        LoginAttemptTrackerPort loginAttempts;
         InMemorySession session = new InMemorySession();
         PostgresSecurityStore postgresStore = null;
         DataSource dataSource = config.dataSource();
@@ -100,6 +103,7 @@ public final class SecurityAssembly {
             securedObjectResolver = new SecuredObjectResolverRouter(internalRegistry, businessObjectResolver);
             idGenerator = new InMemoryIdGenerator(database);
             unitOfWork = new InMemoryUnitOfWork(database, internalRegistry);
+            loginAttempts = new InMemoryLoginAttemptTracker();
         } else {
             postgresStore = new PostgresSecurityStore(dataSource, businessObjectResolver, session);
             userRepository = postgresStore;
@@ -108,6 +112,7 @@ public final class SecurityAssembly {
             securedObjectResolver = postgresStore;
             idGenerator = postgresStore;
             unitOfWork = postgresStore;
+            loginAttempts = postgresStore;
         }
         PasswordHasherPort passwordHasher = config.passwordHasher() != null
                 ? config.passwordHasher()
@@ -157,7 +162,12 @@ public final class SecurityAssembly {
                 accessPolicy,
                 audit,
                 clock,
-                unitOfWork);
+                unitOfWork,
+                loginAttempts,
+                config.loginFailureThreshold(),
+                config.loginFailureWindow(),
+                config.loginLockoutDuration(),
+                postgresStore);
 
         String password = config.initialAdminPassword() != null
                 ? config.initialAdminPassword()

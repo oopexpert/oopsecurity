@@ -1,8 +1,7 @@
 package de.oopexpert.security.ports.inbound;
 
-import de.oopexpert.security.domain.model.LoginSession;
-import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.ids.AuthorityId;
+import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.ids.GroupId;
 import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.RightId;
@@ -30,11 +29,15 @@ import de.oopexpert.security.ports.inbound.command.DeleteRoleCommand;
 import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
+import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
+import de.oopexpert.security.ports.inbound.view.LoginSessionView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
 import de.oopexpert.security.ports.inbound.view.RightView;
 import de.oopexpert.security.ports.inbound.view.RoleView;
+import de.oopexpert.security.ports.inbound.view.SecuredObjectView;
 import de.oopexpert.security.ports.inbound.view.UserView;
+import de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView;
 
 import java.util.List;
 import java.util.Map;
@@ -47,6 +50,8 @@ public interface SecurityUseCase {
     UserView updateUser(UpdateUserCommand command);
 
     void deleteUser(UserId userId);
+
+    RevokedUserCliSessionsView revokeUserCliSessions(RevokeUserCliSessionsCommand command);
 
     Optional<UserView> getUser(UserId userId);
 
@@ -108,16 +113,16 @@ public interface SecurityUseCase {
 
     boolean hasPermission(SubjectId subjectId, AuthorityId authorityId, SecuredObjectId target);
 
-    List<SecuredObject> getPermittedSecuredObjects(
+    List<SecuredObjectView> getPermittedSecuredObjects(
             SubjectId subjectId,
             AuthorityId authorityId,
             Class<? extends SecuredObject> securedObjectType);
 
     List<UserView> getUsersWithAuthority(AuthorityId authorityId, SecuredObjectId target);
 
-    LoginSession login(LoginCommand command);
+    LoginSessionView login(LoginCommand command);
 
-    Optional<LoginSession> currentLogin();
+    Optional<LoginSessionView> currentLogin();
 
     void changeOwnPassword(ChangeOwnPasswordCommand command);
 

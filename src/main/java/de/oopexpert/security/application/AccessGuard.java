@@ -91,6 +91,28 @@ public final class AccessGuard {
         require(action, target, Objects.requireNonNull(administratorTarget, "administratorTarget must not be null"));
     }
 
+    /** Requires administrator status specifically, regardless of separately granted action rights. */
+    public void requireAdministrator(SecurityAction action, SecuredObjectId rootTarget) {
+        Objects.requireNonNull(action, "action must not be null");
+        Objects.requireNonNull(rootTarget, "rootTarget must not be null");
+        User user;
+        try {
+            user = principal();
+        } catch (NotAuthenticatedException | PasswordChangeRequiredException e) {
+            record(null, action, rootTarget, AuditEvent.Outcome.DENIED);
+            throw e;
+        }
+        boolean administrator = policy.isAdministrator(
+                user,
+                rootTarget,
+                permissionRepository.findAll(),
+                userRepository.findAllGroups());
+        record(user, action, rootTarget, administrator ? AuditEvent.Outcome.ALLOWED : AuditEvent.Outcome.DENIED);
+        if (!administrator) {
+            throw new AccessDeniedException(action.name());
+        }
+    }
+
     private void require(SecurityAction action, SecuredObjectId target, SecuredObjectId administratorTarget) {
         Objects.requireNonNull(action, "action must not be null");
         Objects.requireNonNull(target, "target must not be null");

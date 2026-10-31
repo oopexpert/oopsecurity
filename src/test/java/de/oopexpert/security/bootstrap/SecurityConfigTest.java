@@ -17,6 +17,9 @@ class SecurityConfigTest {
 
         assertNull(config.initialAdminPassword());
         assertNull(config.passwordHasher());
+        assertEquals(5, config.loginFailureThreshold());
+        assertEquals(java.time.Duration.ofMinutes(15), config.loginFailureWindow());
+        assertEquals(java.time.Duration.ofMinutes(15), config.loginLockoutDuration());
     }
 
     @Test
@@ -34,5 +37,27 @@ class SecurityConfigTest {
 
         assertEquals("initial-secret", config.initialAdminPassword());
         assertSame(hasher, config.passwordHasher());
+    }
+
+    @Test
+    void rejectsInvalidLoginLockoutConfiguration() {
+        assertThrows(IllegalArgumentException.class,
+                () -> SecurityConfig.defaults().withLoginFailureThreshold(0));
+        assertThrows(IllegalArgumentException.class,
+                () -> SecurityConfig.defaults().withLoginFailureWindow(java.time.Duration.ZERO));
+        assertThrows(IllegalArgumentException.class,
+                () -> SecurityConfig.defaults().withLoginLockoutDuration(java.time.Duration.ofSeconds(-1)));
+    }
+
+    @Test
+    void loginConfigurationWithersPreserveValues() {
+        SecurityConfig config = SecurityConfig.defaults()
+                .withLoginFailureThreshold(3)
+                .withLoginFailureWindow(java.time.Duration.ofMinutes(4))
+                .withLoginLockoutDuration(java.time.Duration.ofMinutes(6));
+
+        assertEquals(3, config.loginFailureThreshold());
+        assertEquals(java.time.Duration.ofMinutes(4), config.loginFailureWindow());
+        assertEquals(java.time.Duration.ofMinutes(6), config.loginLockoutDuration());
     }
 }
