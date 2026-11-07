@@ -1,0 +1,49 @@
+name: Security Verify
+
+on:
+  pull_request:
+    paths:
+      - 'security/**'
+      - 'release-please-config.json'
+      - '.release-please-manifest.json'
+      - '.github/workflows/security-verify.yml'
+      - 'AGENTS.md'
+      - 'README.md'
+      - '.gitignore'
+  push:
+    branches: [main]
+    paths:
+      - 'security/**'
+      - 'release-please-config.json'
+      - '.release-please-manifest.json'
+      - '.github/workflows/security-verify.yml'
+      - 'AGENTS.md'
+      - 'README.md'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit to verify
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: security/pom.xml
+      - name: Verify library
+        working-directory: security
+        run: mvn --batch-mode --no-transfer-progress clean verify

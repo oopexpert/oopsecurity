@@ -1,0 +1,6 @@
+/target/
+/.idea/
+/.opencode/
+*.iml
+/showcase/node_modules/
+/showcase/dist/

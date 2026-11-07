@@ -1,0 +1,48 @@
+name: Showcase Verify
+
+on:
+  pull_request:
+    paths:
+      - 'showcase/**'
+      - '.github/workflows/showcase-verify.yml'
+      - 'AGENTS.md'
+      - 'README.md'
+      - '.gitignore'
+  push:
+    branches: [main]
+    paths:
+      - 'showcase/**'
+      - '.github/workflows/showcase-verify.yml'
+      - 'AGENTS.md'
+      - 'README.md'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit to verify
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+          cache: npm
+          cache-dependency-path: showcase/package-lock.json
+      - name: Install and verify showcase
+        working-directory: showcase
+        run: |
+          npm ci
+          npm run typecheck
+          npm test -- --run
+          npm run build
