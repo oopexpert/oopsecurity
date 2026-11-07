@@ -59,10 +59,10 @@ Pop-Location
 
 ## CI und Releases
 
-Die Workflows liegen in `.github/workflows/` und sind fuer die zukuenftige Monorepo-Root-Struktur vorgesehen. Komponentenpruefungen reagieren auf ihre jeweiligen Aenderungspfade; fuer manuelle Laeufe auf Release-PRs die Release-Branch explizit als `ref` angeben. CI startet keine Dienste und fuehrt keine PostgreSQL-Tests aus.
+Die Workflows liegen in `.github/workflows/`. Komponentenpruefungen reagieren auf ihre jeweiligen Aenderungspfade; fuer manuelle Laeufe auf Release-PRs die Release-Branch explizit als `ref` angeben. CI startet keine Dienste und fuehrt keine PostgreSQL-Tests aus.
 
 Security- und Web-Admin-Releases werden durch Release Please vorbereitet. Security-Releases publizieren das Maven-Artefakt in GitHub Packages und haengen das JAR an das passende GitHub Release an. Web-Admin-Releases enthalten ein reproduzierbares ZIP mit Server-JAR, Runtime-Abhaengigkeiten, Frontend und Startskripten. Die Komponenten erhalten getrennte Tags `security-vX.Y.Z` und `web-admin-vX.Y.Z`; nur Security-Releases werden als Latest markiert. Nach dem Strukturcommit und ausdruecklicher Freigabe kann `security-v1.0.0` als Alias auf den bisherigen `v1.0.0`-Commit gesetzt und der Workflow **Publish Existing Security Package** manuell gestartet werden; der vorhandene Tag und Release werden dabei nicht veraendert.
 
 ## Struktur-Uebergang
 
-Das aktuelle Git-Root ist bis zu einem separat abgestimmten Strukturcommit weiterhin `security/`. Diese Root-Dateien sind fuer das Ziel-Monorepo vorbereitet; `.git` wird nicht verschoben. Java-Bibliotheksdateien unter `security/` sind unabhaengig von dieser Root-Dokumentation zu behandeln. Vor dem Strukturcommit muessen die Root-Dateien zusammen mit `security/`, `web-admin/` und `showcase/` gestaged werden; offene Aenderungen in `security/` muessen dabei erhalten bleiben.
+Das Git-Root liegt im Monorepo-Root. Die Security-Bibliothek bleibt unter `security/`; Web-Admin und Showcase sind unabhaengige Komponenten.

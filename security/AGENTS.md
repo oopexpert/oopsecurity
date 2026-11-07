@@ -34,7 +34,7 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
   3. Fehlt etwas: Benutzer nach Maven-Home und JDK-Home fragen (nicht raten, Platte nicht durchsuchen), dann die Datei aus Schritt 1 mit `$env:JAVA_HOME=...` und `$env:Path=...` anlegen und Schritt 2 wiederholen. Keine Pfade in AGENTS.md oder Projektdateien eintragen.
 
 ## Git
-- Bis zum separat abgestimmten Monorepo-Strukturcommit liegt das Git-Repo in `security/` (Branch `main`, `origin` = `https://github.com/oopexpert/oopsecurity.git`); bis dahin Git-Befehle nur dort ausfuehren. Nach dem Strukturcommit liegt das Git-Root eine Ebene hoeher.
+- Das Git-Repo liegt im Monorepo-Root (Branch `chore/monorepo-restructure`, `origin` = `https://github.com/oopexpert/oopsecurity.git`); Git-Befehle im Root ausfuehren.
 - Vor jedem Commit `git config --local user.name` und `git config --local user.email` pruefen; falls Werte fehlen, Benutzer fragen und nur lokal setzen (`git config user.name`/`user.email` ohne `--global`).
 - Keine Commits, Pushes oder Loeschungen ohne ausdrueckliche Anweisung.
 
@@ -108,7 +108,7 @@ Regeln:
 - `showcase/node_modules/` und `showcase/dist/` sind Buildausgaben: nicht manuell bearbeiten und ignorieren. npm-Pakete gelten nur fuer das Frontend und aendern nicht die Vorgabe „keine Java-Runtime-Dependencies“.
 
 ## Lokale Web-Verwaltungsdemo (`web-admin/` nach dem Monorepo-Strukturcommit)
-- Die eigenstaendige lokale Consumer-Anwendung liegt nach dem Strukturcommit in `web-admin/` und bleibt vom statischen `showcase/` getrennt. Keine `web-admin`-Runtime-Abhaengigkeit in das Bibliotheks-JAR aufnehmen; Server-Consumer baut gegen die gepinnte Bibliotheksversion aus GitHub Packages. Fuer lokale Offline-Arbeit kann die Bibliothek vorher mit `mvn install` installiert werden.
+- Die eigenstaendige lokale Consumer-Anwendung liegt in `web-admin/` und bleibt vom statischen `showcase/` getrennt. Keine `web-admin`-Runtime-Abhaengigkeit in das Bibliotheks-JAR aufnehmen; Server-Consumer baut gegen die gepinnte Bibliotheksversion aus GitHub Packages. Fuer lokale Offline-Arbeit kann die Bibliothek vorher mit `mvn install` installiert werden.
 - Server-Build und Tests im Verzeichnis `web-admin/server/`, Frontend-Befehle in `web-admin/frontend/`. Siehe `web-admin/README.md` fuer `mvn test/package`, `npm ci`, `npm run typecheck`, `npm test -- --run` und `npm run build` in der korrekten Reihenfolge.
 - Die Anwendung ist lokal und fluechtig: InMemory, Loopback-only, nur fiktive Daten, keine produktiven Zugangsdaten. Das zufaellige Initialpasswort wird ausschliesslich einmalig ueber eine verfuegbare lokale Console ausgegeben; niemals ueber HTTP oder Logs.
 - HTTP-Handler verwenden nur `SecurityUseCase`, Commands und Views fuer Fachentscheidungen. Authentifizierte Requests binden synchron den Tokenkontext und bereinigen `ThreadLocal`/Tokenkontext in `finally`; `logoutSessionToken()` ist kein Request-Cleanup, da es widerruft.

@@ -1,8 +1,8 @@
 # AGENTS.md (Monorepo-Workspace)
 
 ## Struktur und Git-Uebergang
-- Zielstruktur des abgestimmten Monorepos: `security/` Java-17-Bibliothek, `showcase/` statisches React-Showcase, `web-admin/` lokale Web-Verwaltungsdemo, `.github/workflows/` Root-CI.
-- Bis zum separat abgestimmten Strukturcommit bleibt das tatsaechliche Git-Root `security/`. Der Workspace-Root ist derzeit noch kein Git-Repository. Root-Dateien und CI sind fuer die Zielstruktur vorbereitet; keine `.git`-Verschiebung und keine Git-Operationen zum Umbau.
+- Monorepo-Struktur: `security/` Java-17-Bibliothek, `showcase/` statisches React-Showcase, `web-admin/` lokale Web-Verwaltungsdemo, `.github/workflows/` Root-CI.
+- Das Git-Root liegt im Monorepo-Root; alle Git-Befehle dort ausfuehren. Historie, Remote und bestehende Tags bleiben im selben Repository erhalten.
 - `security/AGENTS.md` ist die fachliche Quelle fuer Java/Maven-Regeln. CI fuer das Ziel-Monorepo liegt im Root `.github/workflows/`; GitHub Actions verwenden als Arbeitsverzeichnisse `security/`, `web-admin/server/`, `web-admin/frontend/` oder `showcase/`.
 - `showcase/` und `web-admin/` sind eigene Anwendungen und duerfen im jeweiligen Scope geaendert werden. Keine Bibliotheks- oder Web-Admin-Konfigurationsaenderungen ohne expliziten Auftrag.
 
@@ -22,8 +22,8 @@
 - Der Web-Admin bezieht `de.oopexpert.security:security:1.0.0` aus GitHub Packages. Security-Releases publizieren das Maven-Artefakt dorthin. Paketauthentifizierung erfolgt nur ueber kurzfristige GitHub-Actions-Tokens bzw. lokal konfigurierte Maven-Credentials; keine Credentials in Dateien, Logs oder Commits.
 - Bibliotheksversionen, auf die der Web-Admin zeigt, werden ausschliesslich per separatem, manuellem Version-Pin-PR in `web-admin/server/pom.xml` aktualisiert.
 - PostgreSQL-Integrations- und Restore-Tests duerfen nur mit der getrennten Compose-Instanz aus `security/docker-compose.postgres-test.yml` betrieben werden. CI darf Dienste nicht ungefragt starten; ohne ausdrueckliche Freigabe bleiben diese Gates aus.
-- `release-please-config.json` und `.release-please-manifest.json` gehoeren nach dem Strukturcommit in den Monorepo-Root. Komponenten-Tags verwenden Praefixe (`security-v...`, `web-admin-v...`). Die Startversion des Web-Admin-Servers ist `0.1.0`; ein Release-ZIP wird aus `web-admin/server` mit dem Frontend-Build gepackt.
+- `release-please-config.json` und `.release-please-manifest.json` liegen im Monorepo-Root. Komponenten-Tags verwenden Praefixe (`security-v...`, `web-admin-v...`). Die Startversion des Web-Admin-Servers ist `0.1.0`; ein Release-ZIP wird aus `web-admin/server` mit dem Frontend-Build gepackt.
 - Vor der ersten Release-Please-Ausfuehrung nach der Migration muss der bestehende Security-Release `v1.0.0` als Komponenten-Tag `security-v1.0.0` auf demselben Commit verfuegbar sein. Den Alias erst nach Strukturcommit und ausdruecklicher Freigabe erstellen; die bestehenden Tags/Releases weder umbenennen noch loeschen.
 - Das bestehende Security-Release `v1.0.0` wurde nicht zu GitHub Packages publiziert. Den einmaligen Workflow `Publish Existing Security Package` erst nach Strukturcommit und ausdruecklicher Freigabe mit `v1.0.0` starten; er beschraenkt sich auf genau dieses Artefakt.
-- Der temporaere `bootstrap-sha` im Release-Please-Config ist der bisherige `main`-Commit vor der Strukturmigration; nach der ersten erfolgreich gemergten Release-PR entfernen.
+- Der temporaere `bootstrap-sha` im Release-Please-Config ist der bisherige `main`-Commit vor der neuen Feature-/Strukturarbeit; nach der ersten erfolgreich gemergten Release-PR entfernen.
 - Release-Please erstellt Komponenten-Releases mit `GITHUB_TOKEN`; die Releaspipelines werden deshalb direkt als Folgejobs ausgefuehrt und verlassen sich nicht auf durch den Token ausgeloeste Tag-Push-Workflows.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "sequential-calls": true,
-  "bootstrap-sha": "d6e174839f7a13ad38ca12094671553df22e3923",
+  "bootstrap-sha": "083b391e9d2f24e13dd760401601ebe21a6849d8",
   "packages": {
     "security": {
       "release-type": "simple",
