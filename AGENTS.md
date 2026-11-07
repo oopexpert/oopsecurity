@@ -1,6 +1,6 @@
 # AGENTS.md (Projekt `security`)
 
-Java-17-Bibliothek fuer Benutzer-, Gruppen-, Rollen- und Rechteverwaltung mit interaktiver CLI. Maven-Koordinaten: `de.oopexpert.security:security`; die Version folgt dem Release im Root-`pom.xml`. Basis-Package: `de.oopexpert.security`.
+Java-17-Bibliothek fuer Benutzer-, Gruppen-, Rollen- und Rechteverwaltung mit interaktiver CLI. Maven-Koordinaten: `de.oopexpert.security:security`; die Komponentenversion wird in `pom.xml` gepflegt und ueber Release Please verwaltet. Basis-Package: `de.oopexpert.security`.
 
 ## Harte Randbedingungen
 - Keine Runtime-Dependencies (nur JDK-Klassen). Test-Dependencies nur mit `<scope>test</scope>`: JUnit 5 (`junit-jupiter`) und Mockito (`mockito-junit-jupiter`).
@@ -34,15 +34,16 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
   3. Fehlt etwas: Benutzer nach Maven-Home und JDK-Home fragen (nicht raten, Platte nicht durchsuchen), dann die Datei aus Schritt 1 mit `$env:JAVA_HOME=...` und `$env:Path=...` anlegen und Schritt 2 wiederholen. Keine Pfade in AGENTS.md oder Projektdateien eintragen.
 
 ## Git
-- Git-Repo liegt in `security/` (Branch `main`, `origin` = `https://github.com/oopexpert/oopsecurity.git`); Git-Befehle nur dort ausfuehren.
+- Bis zum separat abgestimmten Monorepo-Strukturcommit liegt das Git-Repo in `security/` (Branch `main`, `origin` = `https://github.com/oopexpert/oopsecurity.git`); bis dahin Git-Befehle nur dort ausfuehren. Nach dem Strukturcommit liegt das Git-Root eine Ebene hoeher.
 - Vor jedem Commit `git config --local user.name` und `git config --local user.email` pruefen; falls Werte fehlen, Benutzer fragen und nur lokal setzen (`git config user.name`/`user.email` ohne `--global`).
 - Keine Commits, Pushes oder Loeschungen ohne ausdrueckliche Anweisung.
 
 ## GitHub Actions und Releases
-- `verify.yml` laeuft bei Pull Requests und Pushes auf `main`; es fuehrt `clean verify` mit PostgreSQL-18-Integrationstests und Restore-Rehearsal aus.
-- `release-please.yml` wird manuell auf `main` gestartet. Erster Lauf erstellt/aktualisiert den Release-PR; den vorgeschlagenen POM-Bump, das Manifest und den Changelog pruefen. Fuer Release-Please-PRs, deren Checks nicht automatisch anlaufen, den Verify-Workflow manuell mit der Release-Branch als `ref` starten.
-- Nach dem Merge den Release-Please-Workflow erneut manuell starten. Er erstellt Tag und Draft-Release und ruft die Release-Pipeline auf. Diese testet den getaggten Stand mit denselben Gates, laedt das JAR hoch und publiziert das Release nur bei Erfolg.
-- Beim initialen Release koennen `release-as` und `bootstrap-sha` einmalig in `release-please-config.json` noetig sein; nach dem ersten gemergten Release-PR muessen diese Bootstrap-Werte entfernt werden. Manifest und Root-`pom.xml` vor dem ersten Lauf auf den bisherigen Versionsstand abstimmen.
+- Nach dem Monorepo-Strukturcommit prueft `.github/workflows/security-verify.yml` bei relevanten Pull Requests und Pushes auf `main`; sie fuehrt die Standard-Maven-Tests aus. CI darf keine PostgreSQL-Dienste starten. PostgreSQL-18-Integrationstests und Restore-Rehearsal nur lokal gegen die getrennte Testinstanz ausfuehren.
+- `release-please.yml` wird manuell auf `main` gestartet. Erster Lauf erstellt/aktualisiert die Komponenten-Release-PRs; POM-Bumps, Manifest und Changelogs pruefen. Fuer Release-Please-PRs, deren Checks nicht automatisch anlaufen, den Komponenten-Verify-Workflow manuell mit der Release-Branch als `ref` starten.
+- Nach dem Merge den Release-Please-Workflow erneut manuell starten. Er erstellt Komponenten-Tags und Draft-Releases und ruft die passenden Release-Jobs direkt auf. Der Security-Job fuehrt Standardtests aus und publiziert JAR und Maven-Artefakt nur bei Erfolg.
+- Vor dem ersten Release-Please-Lauf im Monorepo muss der bestehende Security-Release `v1.0.0` als Komponenten-Tag `security-v1.0.0` auf demselben Commit verfuegbar sein. Den Alias erst nach Strukturcommit und ausdruecklicher Freigabe erstellen; bestehende Tags/Releases weder umbenennen noch loeschen.
+- Beim initialen Release koennen `release-as` und `bootstrap-sha` einmalig in `release-please-config.json` noetig sein; nach dem ersten gemergten Release-PR muessen diese Bootstrap-Werte entfernt werden. Manifest und jeweilige Komponenten-POMs vor dem ersten Lauf auf den bisherigen Versionsstand abstimmen.
 - Release-Please benoetigt `contents`, `issues` und `pull-requests`-Schreibrechte sowie die Repository-Einstellung, die Actions das Erstellen von Pull Requests erlaubt. Ein wegen erforderlicher Freigabe blockierter PR-Workflow muss in GitHub Actions freigegeben werden.
 - `.opencode/` ist lokale Agent-Konfiguration und ignoriert; beim gezielten Staging nie hinzufuegen.
 
@@ -72,6 +73,7 @@ Regeln:
 - Keine Rechteausweitung: Nicht-Administratoren duerfen nur Rechte vergeben/entziehen und Rollen-/Gruppeninhalte aendern, die sie auf dem Ziel selbst besitzen (`PrivilegeEscalationException`, Logik in `SecurityAccessPolicy`).
 - Der letzte Admin darf weder geloescht werden (`LastAdminDeleteException`) noch sein Admin-Recht verlieren (`LastAdminRightRevokeException`), auch nicht per `removeMember` oder `removeRightFromRole` (Mutation, Pruefung via `AdministrationPolicy.assertAdministratorRemains`, bei Fehler Rollback; die In-Memory-Repos teilen Objektinstanzen, also Mutation vor `save` manuell zuruecknehmen). Aenderungen an `AdministrationPolicy` muessen das erhalten.
 - Passwoerter nur gehasht ueber `PasswordHasherPort` speichern, nie im Klartext und nicht loggen (auch nicht in Audit-Ereignissen). Mindestlaenge 8 Zeichen.
+- Der Seed-Admin muss sein Initialpasswort beim ersten Login aendern (`PasswordChangeRequiredException`). Consumer duerfen diese Pflicht nicht umgehen: `changeOwnPassword` und `updateUser` auf das eigene Konto heben sie auf, auch beim Zuruecksetzen auf das alte Passwort. Tests, die den Erstwechsel absichern, nie abschwaechen, nur um einen Consumer gruen zu bekommen.
 - Mutationen laufen unter dem Schreib-Lock des Service, aber Passwort-Pruefungen beim Login bewusst ausserhalb des Locks.
 
 ## Code-Stil
@@ -96,3 +98,26 @@ Regeln:
 
 ## Nicht anfassen
 - `target/` (Build-Ausgabe), `.classpath`, `.project`, `.settings/` (Eclipse), sofern nicht ausdruecklich verlangt.
+
+## React-Showcase (`showcase/`)
+- React-, TypeScript-, CSS-, HTML-Quellen sowie npm-Manifeste und `package-lock.json` liegen ausschliesslich in `showcase/`. Maven-POM, Java-Quellen, JAR-Laufzeitabhaengigkeiten, Eclipse-Dateien und CI bleiben davon getrennt und werden durch diese Regeln nicht gelockert.
+- Node.js `>=22.12` und npm sind die Frontend-Toolchain; npm ist der einzige Paketmanager. Frontend-Befehle im Verzeichnis `showcase/` ausfuehren. `showcase/package-lock.json` versionieren und Installationen mit `npm ci` reproduzieren.
+- Frontend-Pruefungen: `npm run typecheck`, `npm test -- --run` und `npm run build`. Maven-Befehle bleiben separat und folgen den obigen Java-Regeln; `.github/workflows/verify.yml` wird dadurch nicht zum Frontend-CI-Gate.
+- Das Showcase ist eine rein lokale, statische Demonstration mit ausschliesslich fiktiven Fixtures und fluechtigem UI-Zustand. Nur React-State, Reset und ein Reload stellen den Ausgangszustand her. Keine HTTP/API-/WebSocket-Zugriffe, Authentifizierung, produktive Verwaltung, echten Credentials/PII/Tokens, Telemetrie oder Browser-Persistenz (Storage, Cookies, IndexedDB).
+- Simulierte Ergebnisse niemals als echte Java-Entscheidung darstellen. Jede Ansicht und jeder Zustand behalten einen sichtbaren Demo-Hinweis. Oberflaechen bleiben responsiv, semantisch und tastaturbedienbar; Fixture-Inhalte werden als React-Text gerendert.
+- `showcase/node_modules/` und `showcase/dist/` sind Buildausgaben: nicht manuell bearbeiten und ignorieren. npm-Pakete gelten nur fuer das Frontend und aendern nicht die Vorgabe „keine Java-Runtime-Dependencies“.
+
+## Lokale Web-Verwaltungsdemo (`web-admin/` nach dem Monorepo-Strukturcommit)
+- Die eigenstaendige lokale Consumer-Anwendung liegt nach dem Strukturcommit in `web-admin/` und bleibt vom statischen `showcase/` getrennt. Keine `web-admin`-Runtime-Abhaengigkeit in das Bibliotheks-JAR aufnehmen; Server-Consumer baut gegen die gepinnte Bibliotheksversion aus GitHub Packages. Fuer lokale Offline-Arbeit kann die Bibliothek vorher mit `mvn install` installiert werden.
+- Server-Build und Tests im Verzeichnis `web-admin/server/`, Frontend-Befehle in `web-admin/frontend/`. Siehe `web-admin/README.md` fuer `mvn test/package`, `npm ci`, `npm run typecheck`, `npm test -- --run` und `npm run build` in der korrekten Reihenfolge.
+- Die Anwendung ist lokal und fluechtig: InMemory, Loopback-only, nur fiktive Daten, keine produktiven Zugangsdaten. Das zufaellige Initialpasswort wird ausschliesslich einmalig ueber eine verfuegbare lokale Console ausgegeben; niemals ueber HTTP oder Logs.
+- HTTP-Handler verwenden nur `SecurityUseCase`, Commands und Views fuer Fachentscheidungen. Authentifizierte Requests binden synchron den Tokenkontext und bereinigen `ThreadLocal`/Tokenkontext in `finally`; `logoutSessionToken()` ist kein Request-Cleanup, da es widerruft.
+- Auth-Cookies bleiben HttpOnly; Mutationen brauchen Same-Origin/CSRF-Pruefung. Der Reset ist eine bestaetigte, lokal und durch die Bibliothek autorisierte Runtime-Erneuerung; er invalidiert alle alten Tokens/Sitzungen und muss nebenlaeufigkeitssicher bleiben.
+- Buildausgaben `web-admin/frontend/node_modules/`, `web-admin/frontend/dist/`, `web-admin/frontend/*.tsbuildinfo` und `web-admin/server/target/` nicht manuell bearbeiten. Der Web-Admin hat einen eigenen Root-CI-Workflow.
+- Vor `mvn install` (Bibliothek) oder `mvn package` (Server) pruefen, ob eine Demo laeuft (Listener auf 8081/5175, `java.exe` mit `webadmin` in der Kommandozeile), und den Nutzer bitten, sie zu beenden. Unter Windows ueberschreibt Maven die vom Server geoeffnete Jar bzw. die Klassen im laufenden Betrieb; danach scheitern spaeter geladene Klassen mit HTTP 500 und allgemeiner UI-Meldung. Ein laufender Server ist nach jedem Neubau als veraltet zu betrachten und muss neu gestartet werden.
+- Bei Fehlermeldungen aus einer laufenden Demo zuerst den Laufzeitstand klaeren (Prozessstart gegen Zeitstempel von Jar und `target/classes`, Antwort auf neue Routen), bevor Code oder Eingaben verdaechtigt werden. Einen Fehler gegen eine frische Instanz des aktuellen Builds mit synthetischem Passwort reproduzieren; echte Zugangsdaten nie nutzen oder erfragen.
+
+## Abschluss groesserer Aufgaben
+- Bei groesseren Features, Refactorings oder orchestrierten Vorhaben am Abschluss die einschlaegigen `AGENTS.md`-Regeln gegen die gewonnenen Projekterkenntnisse pruefen.
+- Dauerhaft relevante neue Regeln oder Korrekturen in der passendsten `AGENTS.md` festhalten; bestehende Regeln nicht nur zur Beschreibung eines einmaligen Implementierungsdetails erweitern.
+- Wenn keine Regelanpassung noetig ist, dies im Abschlussbericht kurz festhalten. Fuer triviale Einzelaufgaben ist kein gesonderter Reflexionsschritt erforderlich.

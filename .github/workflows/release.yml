@@ -29,18 +29,8 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - name: Start PostgreSQL 18 integration service
-        run: docker compose -f docker-compose.postgres-test.yml up --wait -d
-
       - name: Build and test
-        run: >-
-          mvn --batch-mode --no-transfer-progress clean verify
-          -Dsecurity.postgres.tests=true
-          -Dsecurity.postgres.restore.rehearsal=true
-
-      - name: Stop PostgreSQL 18 integration service
-        if: always()
-        run: docker compose -f docker-compose.postgres-test.yml down -v
+        run: mvn --batch-mode --no-transfer-progress clean verify
 
       - name: Create draft GitHub Release if missing
         run: gh release view "${{ inputs.tag_name || github.ref_name }}" || gh release create "${{ inputs.tag_name || github.ref_name }}" --draft --title "${{ inputs.tag_name || github.ref_name }}" --notes-from-tag

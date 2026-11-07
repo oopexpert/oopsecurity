@@ -10,9 +10,9 @@ Releases werden mit Release Please vorbereitet und veroeffentlicht:
 
 1. Workflow **Release Please** auf `main` starten. Er erstellt oder aktualisiert den Release-PR anhand der Conventional Commits.
 2. Release-PR pruefen und mergen.
-3. Workflow **Release Please** erneut auf `main` starten. Er erzeugt Tag und Draft-Release; der Tag-Workflow prueft den getaggten Stand mit Standard-, PostgreSQL-18- und Restore-Tests, haengt das JAR an und publiziert das Release nur bei Erfolg.
+3. Workflow **Release Please** erneut auf `main` starten. Er erzeugt einen Komponenten-Tag und Draft-Release; der Release-Workflow prueft den getaggten Stand mit Standardtests, publiziert das Maven-Artefakt nach GitHub Packages und haengt das JAR an das GitHub Release an.
 
-Die Distribution erfolgt als JAR im GitHub Release, nicht ueber Maven Central.
+Die Distribution erfolgt als JAR im GitHub Release und als Maven-Artefakt in GitHub Packages, nicht ueber Maven Central. Maven-Koordinaten und Versions-Pinning stehen in der jeweiligen Consumer-Dokumentation.
 
 ### Unreleased
 
@@ -21,7 +21,7 @@ Die Distribution erfolgt als JAR im GitHub Release, nicht ueber Maven Central.
 
 ## Funktionen
 
-Artefakt: `de.oopexpert.security:security` mit der Version des jeweiligen GitHub Release-Tags; JAR-Download am Release.
+Artefakt: `de.oopexpert.security:security` mit der Version des jeweiligen `security-vX.Y.Z`-Tags; JAR-Download am GitHub Release und Maven-Bezug aus GitHub Packages.
 
 - **Benutzer**: anlegen, aendern, loeschen, abfragen
 - **Gruppen**: anlegen, umbenennen, soft-deaktivieren und Mitglieder (Benutzer oder andere Gruppen) hinzufuegen/entfernen
@@ -180,7 +180,7 @@ Regeln:
 
 ## Tests
 
-Die Tests laufen mit JUnit 5 und Mockito (nur Test-Scope; zur Laufzeit gibt es keine Dependencies). Der Verify-Workflow prueft bei Pull Requests und auf `main` Standardtests, PostgreSQL-18-Integrationstests und den Restore-Rehearsal. Fuer einen manuellen Lauf auf einem Release-Please-PR die Branch im Eingabefeld `ref` angeben. Die Standard-Suite laeuft lokal mit:
+Die Tests laufen mit JUnit 5 und Mockito (nur Test-Scope; zur Laufzeit gibt es keine Dependencies). Der Verify-Workflow prueft bei Pull Requests und auf `main` die Standardtests. Fuer einen manuellen Lauf auf einem Release-Please-PR die Branch im Eingabefeld `ref` angeben. Die getrennten PostgreSQL-18-Integrationstests und der Restore-Rehearsal duerfen nur gegen die lokale Testinstanz und nicht als ungefragter CI-Dienst laufen. Die Standard-Suite laeuft lokal mit:
 
 ```powershell
 mvn test
