@@ -34,7 +34,7 @@ Alle Befehle im Verzeichnis `security/` ausfuehren (PowerShell).
   3. Fehlt etwas: Benutzer nach Maven-Home und JDK-Home fragen (nicht raten, Platte nicht durchsuchen), dann die Datei aus Schritt 1 mit `$env:JAVA_HOME=...` und `$env:Path=...` anlegen und Schritt 2 wiederholen. Keine Pfade in AGENTS.md oder Projektdateien eintragen.
 
 ## Git
-- Das Git-Repo liegt im Monorepo-Root (Branch `chore/monorepo-restructure`, `origin` = `https://github.com/oopexpert/oopsecurity.git`); Git-Befehle im Root ausfuehren.
+- Das Git-Repo liegt im Monorepo-Root (`origin` = `https://github.com/oopexpert/oopsecurity.git`); Git-Befehle im Root ausfuehren.
 - Vor jedem Commit `git config --local user.name` und `git config --local user.email` pruefen; falls Werte fehlen, Benutzer fragen und nur lokal setzen (`git config user.name`/`user.email` ohne `--global`).
 - Keine Commits, Pushes oder Loeschungen ohne ausdrueckliche Anweisung.
 
