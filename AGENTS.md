@@ -23,7 +23,8 @@
 - Bibliotheksversionen, auf die der Web-Admin zeigt, werden ausschliesslich per separatem, manuellem Version-Pin-PR in `web-admin/server/pom.xml` aktualisiert.
 - PostgreSQL-Integrations- und Restore-Tests duerfen nur mit der getrennten Compose-Instanz aus `security/docker-compose.postgres-test.yml` betrieben werden. CI darf Dienste nicht ungefragt starten; ohne ausdrueckliche Freigabe bleiben diese Gates aus.
 - `release-please-config.json` und `.release-please-manifest.json` liegen im Monorepo-Root. Komponenten-Tags verwenden Praefixe (`security-v...`, `web-admin-v...`). Die Startversion des Web-Admin-Servers ist `0.1.0`; ein Release-ZIP wird aus `web-admin/server` mit dem Frontend-Build gepackt.
-- Vor der ersten Release-Please-Ausfuehrung nach der Migration muss der bestehende Security-Release `v1.0.0` als Komponenten-Tag `security-v1.0.0` auf demselben Commit verfuegbar sein. Den Alias erst nach Strukturcommit und ausdruecklicher Freigabe erstellen; die bestehenden Tags/Releases weder umbenennen noch loeschen.
-- Das bestehende Security-Release `v1.0.0` wurde nicht zu GitHub Packages publiziert. Den einmaligen Workflow `Publish Existing Security Package` erst nach Strukturcommit und ausdruecklicher Freigabe mit `v1.0.0` starten; er beschraenkt sich auf genau dieses Artefakt.
+- Den bestehenden Tag und das Release `v1.0.0` weder umbenennen noch loeschen; `security-v1.0.0` bleibt Alias auf denselben Commit.
+- Der einmalige Workflow `Publish Existing Security Package` wurde mit `v1.0.0` ausgefuehrt; nicht erneut ohne ausdrueckliche Freigabe starten.
 - Der temporaere `bootstrap-sha` im Release-Please-Config ist der bisherige `main`-Commit vor der neuen Feature-/Strukturarbeit; nach der ersten erfolgreich gemergten Release-PR entfernen.
 - Release-Please erstellt Komponenten-Releases mit `GITHUB_TOKEN`; die Releaspipelines werden deshalb direkt als Folgejobs ausgefuehrt und verlassen sich nicht auf durch den Token ausgeloeste Tag-Push-Workflows.
+- `.workflow/` ist lokal ignoriert; versionierte Workflow-Dokumente liegen in `security/docs/workflow/`.
