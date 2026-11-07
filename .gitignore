@@ -1,6 +1,15 @@
-/target/
-/.idea/
+# Lokale Agenten- und Ablaufdaten
 /.opencode/
+/.workflow/
+**/.agent-tasks/
+
+# Buildausgaben und IDE-Dateien
+**/target/
+**/dist/
+**/node_modules/
+*.tsbuildinfo
+/.idea/
 *.iml
-/showcase/node_modules/
-/showcase/dist/
+
+# Lokale Agenten-Artefakte im Komponentenpfad
+/security/.opencode/

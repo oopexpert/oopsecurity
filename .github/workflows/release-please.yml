@@ -1,7 +1,7 @@
 name: Release Please
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -12,16 +12,18 @@ jobs:
   release-please:
     runs-on: ubuntu-latest
     outputs:
-      release_created: ${{ steps.release-please.outputs.release_created }}
-      tag_name: ${{ steps.release-please.outputs.tag_name }}
+      security_released: ${{ steps.release.outputs['security--release_created'] }}
+      security_tag: ${{ steps.release.outputs['security--tag_name'] }}
+      web_admin_released: ${{ steps.release.outputs['web-admin--release_created'] }}
+      web_admin_tag: ${{ steps.release.outputs['web-admin--tag_name'] }}
+      web_admin_version: ${{ steps.release.outputs['web-admin--version'] }}
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
         with:
           ref: main
-
-      - name: Run release-please
-        id: release-please
+      - name: Prepare or create component release PRs
+        id: release
         uses: googleapis/release-please-action@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -29,12 +31,97 @@ jobs:
           manifest-file: .release-please-manifest.json
           target-branch: main
 
-  publish-release:
+  publish-security:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    if: needs.release-please.outputs.security_released == 'true'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-    uses: ./.github/workflows/release.yml
-    with:
-      tag_name: ${{ needs.release-please.outputs.tag_name }}
-    secrets: inherit
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.security_tag }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: security/pom.xml
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      - name: Verify and publish Maven package
+        working-directory: security
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: mvn --batch-mode --no-transfer-progress clean deploy
+      - name: Attach JAR and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.security_tag }}
+        working-directory: security
+        run: |
+          gh release upload "$RELEASE_TAG" target/*.jar --clobber
+          release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq .id)"
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -F draft=false -F make_latest=true
+
+  publish-web-admin:
+    needs: release-please
+    if: needs.release-please.outputs.web_admin_released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.web_admin_tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+          cache: npm
+          cache-dependency-path: web-admin/frontend/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: web-admin/server/pom.xml
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      - name: Build frontend
+        working-directory: web-admin/frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm test -- --run
+          npm run build
+      - name: Package demo ZIP
+        working-directory: web-admin/server
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: mvn --batch-mode --no-transfer-progress clean package
+      - name: Verify demo ZIP contents
+        working-directory: web-admin/server
+        run: |
+          zip_file=(target/web-admin-demo-*.zip)
+          test -f "${zip_file[0]}"
+          unzip -Z1 "${zip_file[0]}" | grep -Fx 'web-admin-server.jar'
+          unzip -Z1 "${zip_file[0]}" | grep -Fx 'lib/security-1.0.0.jar'
+          unzip -Z1 "${zip_file[0]}" | grep -Fx 'README.md'
+          unzip -Z1 "${zip_file[0]}" | grep -Fx 'start-demo.ps1'
+          unzip -Z1 "${zip_file[0]}" | grep -Fx 'start-demo.sh'
+      - name: Upload ZIP and publish GitHub Release
+        working-directory: web-admin/server
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.web_admin_tag }}
+          RELEASE_VERSION: ${{ needs.release-please.outputs.web_admin_version }}
+        run: |
+          gh release upload "$RELEASE_TAG" "target/web-admin-demo-${RELEASE_VERSION}.zip" --clobber
+          release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq .id)"
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -F draft=false -F make_latest=false

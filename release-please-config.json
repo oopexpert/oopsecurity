@@ -1,19 +1,35 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "bump-minor-pre-major": true,
-  "bump-patch-for-minor-pre-major": false,
-  "draft": true,
-  "force-tag-creation": true,
+  "sequential-calls": true,
+  "bootstrap-sha": "d6e174839f7a13ad38ca12094671553df22e3923",
   "packages": {
-    ".": {
+    "security": {
       "release-type": "simple",
       "component": "security",
-      "include-component-in-tag": false,
       "changelog-path": "CHANGELOG.md",
+      "draft": true,
+      "force-tag-creation": true,
+      "include-component-in-tag": true,
       "extra-files": [
         {
           "type": "xml",
           "path": "pom.xml",
+          "xpath": "/*[local-name()='project']/*[local-name()='version']"
+        }
+      ]
+    },
+    "web-admin": {
+      "release-type": "simple",
+      "component": "web-admin",
+      "initial-version": "0.1.0",
+      "changelog-path": "CHANGELOG.md",
+      "draft": true,
+      "force-tag-creation": true,
+      "include-component-in-tag": true,
+      "extra-files": [
+        {
+          "type": "xml",
+          "path": "server/pom.xml",
           "xpath": "/*[local-name()='project']/*[local-name()='version']"
         }
       ]
