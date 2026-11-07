@@ -68,6 +68,8 @@ class PostgresRestoreRehearsalTest {
             source.useCase().changeOwnPassword(new ChangeOwnPasswordCommand(INITIAL_PASSWORD, ADMIN_PASSWORD));
             var user = source.useCase().createUser(new CreateUserCommand(USERNAME, USER_PASSWORD));
             var right = source.useCase().createRight(new CreateRightCommand(RIGHT_NAME));
+            source.useCase().setAllowedAuthorities(new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(
+                    source.rootTarget().typeId(), java.util.Set.of(right.authorityId())));
             source.useCase().grantPermission(new GrantPermissionCommand(
                     SubjectId.of(user.id()), right.authorityId(), source.rootTarget()));
             String backedUpToken = source.sessionTokens().orElseThrow().issueToken(java.time.Duration.ofHours(1));
@@ -81,7 +83,7 @@ class PostgresRestoreRehearsalTest {
             runPostgresTool("pg_restore", "--no-owner", "--no-acl", "--exit-on-error",
                     "--username=" + JDBC_USER, "--dbname=" + restoreDatabase, containerBackup);
 
-            assertEquals(4, readSchemaVersion(restoreDatabase));
+            assertEquals(5, readSchemaVersion(restoreDatabase));
             assertTrue(countRows(restoreDatabase, "sec_audit_events", null) > 0);
             assertEquals(1, countRows(restoreDatabase, "sec_users", "id = 2"));
             assertEquals(1, countRows(restoreDatabase, "sec_permissions", "subject_type = 'USER' AND subject_id = 2"));

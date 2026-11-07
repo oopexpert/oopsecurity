@@ -9,6 +9,7 @@ import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.SecurityRights;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
+import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
@@ -18,6 +19,7 @@ import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 
 import java.util.Objects;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Legt die eingebauten System-Rechte, -Rollen und den Seed-Administrator an und gleicht
@@ -31,6 +33,7 @@ public final class SecuritySeeder {
     private final PasswordHasherPort passwordHasher;
     private final IdGeneratorPort idGenerator;
     private final UnitOfWorkPort unitOfWork;
+    private final AllowedAuthoritiesPort allowedAuthorities;
 
     public SecuritySeeder(
             UserRepositoryPort userRepository,
@@ -38,13 +41,15 @@ public final class SecuritySeeder {
             PermissionRepositoryPort permissionRepository,
             PasswordHasherPort passwordHasher,
             IdGeneratorPort idGenerator,
-            UnitOfWorkPort unitOfWork) {
+            UnitOfWorkPort unitOfWork,
+            AllowedAuthoritiesPort allowedAuthorities) {
         this.userRepository = Objects.requireNonNull(userRepository);
         this.rightRepository = Objects.requireNonNull(rightRepository);
         this.permissionRepository = Objects.requireNonNull(permissionRepository);
         this.passwordHasher = Objects.requireNonNull(passwordHasher);
         this.idGenerator = Objects.requireNonNull(idGenerator);
         this.unitOfWork = Objects.requireNonNull(unitOfWork);
+        this.allowedAuthorities = Objects.requireNonNull(allowedAuthorities);
     }
 
     /**
@@ -84,6 +89,7 @@ public final class SecuritySeeder {
             changed |= addIfMissing(admin, ensureRight(action.rightName()));
         }
         saveIf(admin, changed);
+        allowedAuthorities.setAllowedAuthorities(rootTarget.typeId(), Set.of(admin.getAuthorityId()));
 
         boolean[] created = {false};
         User adminUser = userRepository.findUserByUsername(SecurityDefaults.ADMIN_USERNAME)

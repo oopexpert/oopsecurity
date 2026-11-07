@@ -7,6 +7,7 @@ import de.oopexpert.security.domain.model.Permission;
 import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.Role;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,6 +23,7 @@ public final class InMemorySecurityDatabase {
     private final Map<Long, Right> rights = new ConcurrentHashMap<>();
     private final Map<Long, Role> roles = new ConcurrentHashMap<>();
     private final Map<Long, Permission> permissions = new ConcurrentHashMap<>();
+    private final Map<String, java.util.Set<AuthorityId>> allowedAuthorities = new ConcurrentHashMap<>();
 
     private final AtomicLong userSequence = new AtomicLong();
     private final AtomicLong groupSequence = new AtomicLong();
@@ -35,6 +37,7 @@ public final class InMemorySecurityDatabase {
         List<Right> rightSnapshot = new ArrayList<>(rights.values());
         List<Role> roleSnapshot = new ArrayList<>(roles.values());
         List<Permission> permissionSnapshot = new ArrayList<>(permissions.values());
+        Map<String, java.util.Set<AuthorityId>> allowedAuthoritySnapshot = new LinkedHashMap<>(allowedAuthorities);
 
         Map<User, UserState> userStates = new LinkedHashMap<>();
         userSnapshot.forEach(user -> userStates.put(
@@ -59,6 +62,7 @@ public final class InMemorySecurityDatabase {
                 groupStates,
                 rightStates,
                 roleStates,
+                allowedAuthoritySnapshot,
                 userSequence.get(),
                 groupSequence.get(),
                 rightSequence.get(),
@@ -86,6 +90,8 @@ public final class InMemorySecurityDatabase {
         snapshot.roles().forEach(role -> roles.put(role.getId(), role));
         permissions.clear();
         snapshot.permissions().forEach(permission -> permissions.put(permission.getId().value(), permission));
+        allowedAuthorities.clear();
+        allowedAuthorities.putAll(snapshot.allowedAuthorities());
         userSequence.set(snapshot.userSequence());
         groupSequence.set(snapshot.groupSequence());
         rightSequence.set(snapshot.rightSequence());
@@ -103,6 +109,7 @@ public final class InMemorySecurityDatabase {
             Map<Group, GroupState> groupStates,
             Map<Right, RightState> rightStates,
             Map<Role, RoleState> roleStates,
+            Map<String, java.util.Set<AuthorityId>> allowedAuthorities,
             long userSequence,
             long groupSequence,
             long rightSequence,
@@ -140,6 +147,10 @@ public final class InMemorySecurityDatabase {
 
     Map<Long, Permission> permissions() {
         return permissions;
+    }
+
+    Map<String, java.util.Set<AuthorityId>> allowedAuthorities() {
+        return allowedAuthorities;
     }
 
     long nextUserId() {

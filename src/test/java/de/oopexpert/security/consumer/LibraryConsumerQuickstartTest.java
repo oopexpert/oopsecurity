@@ -9,6 +9,7 @@ import de.oopexpert.security.ports.inbound.command.CreateRightCommand;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.command.LoginCommand;
+import de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.view.LoginSessionView;
 import de.oopexpert.security.ports.inbound.view.RightView;
 import de.oopexpert.security.ports.inbound.view.UserView;
@@ -34,6 +35,8 @@ class LibraryConsumerQuickstartTest {
 
         UserView user = security.createUser(new CreateUserCommand("consumer_user", "consumer-user-password"));
         RightView right = security.createRight(new CreateRightCommand("DOCUMENT_READ"));
+        security.setAllowedAuthorities(new SetAllowedAuthoritiesCommand(
+                assembly.rootTarget().typeId(), java.util.Set.of(right.authorityId())));
         security.grantPermission(new GrantPermissionCommand(
                 user.subjectId(), right.authorityId(), assembly.rootTarget()));
 

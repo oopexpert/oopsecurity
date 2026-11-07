@@ -116,6 +116,9 @@ class UseCaseProtectionTest {
         if (type == SecuredObjectId.class) {
             return new SecuredObjectId(1, "test.Type");
         }
+        if (type == de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand.class) {
+            return new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(null, null);
+        }
         if (type == String.class) {
             return SecuritySystem.class.getName();
         }

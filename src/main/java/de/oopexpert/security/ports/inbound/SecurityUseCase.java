@@ -30,6 +30,7 @@ import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
+import de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.LoginSessionView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
@@ -38,6 +39,7 @@ import de.oopexpert.security.ports.inbound.view.RoleView;
 import de.oopexpert.security.ports.inbound.view.SecuredObjectView;
 import de.oopexpert.security.ports.inbound.view.UserView;
 import de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView;
+import de.oopexpert.security.ports.inbound.view.AllowedAuthorityView;
 
 import java.util.List;
 import java.util.Map;
@@ -119,6 +121,11 @@ public interface SecurityUseCase {
             Class<? extends SecuredObject> securedObjectType);
 
     List<UserView> getUsersWithAuthority(AuthorityId authorityId, SecuredObjectId target);
+
+    List<AllowedAuthorityView> getAllowedAuthorities(String typeId);
+
+    /** Replaces the exact set allowed for the secured-object type; roles and rights are independent IDs. */
+    void setAllowedAuthorities(SetAllowedAuthoritiesCommand command);
 
     LoginSessionView login(LoginCommand command);
 

@@ -11,6 +11,7 @@ import de.oopexpert.security.ports.inbound.command.CreateRoleCommand;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.command.LoginCommand;
+import de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.RightView;
 import de.oopexpert.security.ports.inbound.view.RoleView;
@@ -44,6 +45,8 @@ public final class SecurityDemo {
         useCase.addRightToRole(new AddRightToRoleCommand(
                 reader.id(),
                 read.authorityId()));
+        useCase.setAllowedAuthorities(new SetAllowedAuthoritiesCommand(
+                assembly.rootTarget().typeId(), java.util.Set.of(reader.authorityId())));
 
         useCase.grantPermission(new GrantPermissionCommand(
                 team.subjectId(),

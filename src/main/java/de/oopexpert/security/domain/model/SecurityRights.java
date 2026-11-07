@@ -15,7 +15,8 @@ public final class SecurityRights {
     private static final Set<SecurityAction> GROUP_MAINTAINER_ACTIONS = Collections.unmodifiableSet(EnumSet.of(
             SecurityAction.GROUP_READ,
             SecurityAction.GROUP_MEMBER_ADD,
-            SecurityAction.GROUP_MEMBER_REMOVE));
+            SecurityAction.GROUP_MEMBER_REMOVE,
+            SecurityAction.ALLOWED_AUTHORITIES_READ));
 
     private static final Set<SecurityAction> ADMINISTRATOR_DIRECT_ACTIONS = administratorDirectActionsInternal();
 
@@ -41,6 +42,7 @@ public final class SecurityRights {
         result.remove(SecurityAction.GROUP_READ);
         result.remove(SecurityAction.GROUP_MEMBER_ADD);
         result.remove(SecurityAction.GROUP_MEMBER_REMOVE);
+        result.remove(SecurityAction.ALLOWED_AUTHORITIES_READ);
         return Collections.unmodifiableSet(result);
     }
 

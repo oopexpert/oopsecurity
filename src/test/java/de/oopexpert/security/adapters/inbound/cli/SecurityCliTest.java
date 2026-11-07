@@ -195,4 +195,17 @@ class SecurityCliTest {
         assertTrue(exitCode == 0);
         assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("\"revokedCount\":2"));
     }
+
+    @Test
+    void allowedAuthoritiesCommandSetsExactAuthorityPairs() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        new SecurityCli(useCase, ROOT).run(
+                new Scanner("allowed-authorities example.Document set right 4 role 7\nquit\n"),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+
+        verify(useCase).setAllowedAuthorities(new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(
+                "example.Document", java.util.Set.of(
+                        de.oopexpert.security.domain.model.ids.AuthorityId.of(new de.oopexpert.security.domain.model.ids.RightId(4)),
+                        de.oopexpert.security.domain.model.ids.AuthorityId.of(new de.oopexpert.security.domain.model.ids.RoleId(7)))));
+    }
 }

@@ -59,6 +59,8 @@ class PostgresSecurityIntegrationTest {
         GroupId groupId = first.useCase().createGroup(new CreateGroupCommand("postgres_group")).id();
         first.useCase().addMember(new AddMemberCommand(groupId, SubjectId.of(userId)));
         var right = first.useCase().createRight(new CreateRightCommand("postgres_access"));
+        first.useCase().setAllowedAuthorities(new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(
+                first.rootTarget().typeId(), java.util.Set.of(right.authorityId())));
         first.useCase().grantPermission(new GrantPermissionCommand(
                 SubjectId.of(userId), right.authorityId(), first.rootTarget()));
 
@@ -80,7 +82,7 @@ class PostgresSecurityIntegrationTest {
                 ResultSet result = statement.executeQuery(
                         "SELECT version FROM sec_schema_version WHERE singleton = TRUE")) {
             assertEquals(true, result.next());
-            assertEquals(4, result.getInt(1));
+            assertEquals(5, result.getInt(1));
             assertEquals(false, result.next());
         }
         assertEquals(5, countRows("sec_sequences"));
@@ -94,9 +96,32 @@ class PostgresSecurityIntegrationTest {
     }
 
     @Test
+    void migratesVersionFourSchemaAndPersistsExactAllowedAuthoritySet() throws SQLException {
+        PostgresSecurityStore store = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TABLE sec_allowed_authorities");
+            statement.executeUpdate("UPDATE sec_schema_version SET version = 4 WHERE singleton = TRUE");
+        }
+        new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        assertEquals(5, readSchemaVersion());
+
+        var right = new de.oopexpert.security.domain.model.ids.AuthorityId(
+                de.oopexpert.security.domain.model.ids.AuthorityType.RIGHT, 5);
+        var role = new de.oopexpert.security.domain.model.ids.AuthorityId(
+                de.oopexpert.security.domain.model.ids.AuthorityType.ROLE, 8);
+        store.setAllowedAuthorities("example.Document", java.util.Set.of(right, role));
+
+        assertEquals(java.util.Set.of(right, role), store.findAllowedAuthorities("example.Document"));
+        assertEquals(java.util.Set.of(), store.findAllowedAuthorities("example.Invoice"));
+        store.setAllowedAuthorities("example.Document", java.util.Set.of(role));
+        assertEquals(java.util.Set.of(role), store.findAllowedAuthorities("example.Document"));
+    }
+
+    @Test
     void migratesVersionTwoSchemaToAddSessionUserIndex() throws SQLException {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TABLE sec_allowed_authorities");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 2 WHERE singleton = TRUE");
@@ -104,7 +129,7 @@ class PostgresSecurityIntegrationTest {
 
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
-        assertEquals(4, readSchemaVersion());
+        assertEquals(5, readSchemaVersion());
         assertEquals(true, hasCliSessionUserIndex());
     }
 
@@ -112,13 +137,14 @@ class PostgresSecurityIntegrationTest {
     void migratesVersionThreeSchemaToAddAuditEventTable() throws SQLException {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TABLE sec_allowed_authorities");
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 3 WHERE singleton = TRUE");
         }
 
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
-        assertEquals(4, readSchemaVersion());
+        assertEquals(5, readSchemaVersion());
         assertEquals(true, tableExists("sec_audit_events"));
     }
 
@@ -147,6 +173,7 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("INSERT INTO sec_users VALUES (71, 'preserved', 'hash', FALSE)");
+            statement.executeUpdate("DROP TABLE sec_allowed_authorities");
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
@@ -157,8 +184,8 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
         assertPreservedUser();
-        assertEquals(4, readSchemaVersion());
-        assertEquals(14, countTablesWithPrefix("sec_"));
+        assertEquals(5, readSchemaVersion());
+        assertEquals(15, countTablesWithPrefix("sec_"));
     }
 
     @Test
@@ -226,6 +253,7 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE sec_audit_events");
+            statement.executeUpdate("DROP TABLE sec_allowed_authorities");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 3 WHERE singleton = TRUE");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
@@ -470,6 +498,7 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE sec_audit_events");
+            statement.executeUpdate("DROP TABLE sec_allowed_authorities");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
             statement.executeUpdate("DROP TABLE sec_login_lockouts");
@@ -561,7 +590,7 @@ class PostgresSecurityIntegrationTest {
 
     private static int countRows(String table) throws SQLException {
         if (!java.util.List.of("sec_users", "sec_sequences", "sec_schema_version", "sec_login_lockouts",
-                "sec_cli_sessions", "sec_audit_events")
+                "sec_cli_sessions", "sec_audit_events", "sec_allowed_authorities")
                 .contains(table)) {
             throw new IllegalArgumentException("Unsupported test table: " + table);
         }

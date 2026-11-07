@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionRepository;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAllowedAuthorities;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryIdGenerator;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryLoginAttemptTracker;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAuditEventStore;
@@ -268,7 +269,7 @@ class SecurityIntegrationTest {
         RoleView groupMaintainer = useCase.getRolesAsMap().get(SecurityDefaults.GROUP_MAINTAINER_ROLE_NAME);
         GroupView team = useCase.createGroup(new CreateGroupCommand("team"));
         GroupView other = useCase.createGroup(new CreateGroupCommand("other"));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 maintainer.subjectId(),
                 groupMaintainer.authorityId(),
                 groupTarget(team)));
@@ -287,7 +288,7 @@ class SecurityIntegrationTest {
         assertThrows(AccessDeniedException.class,
                 () -> useCase.createUser(new CreateUserCommand("carol", USER_PASSWORD)));
         assertThrows(AccessDeniedException.class, () -> useCase.createRole(new CreateRoleCommand("Role")));
-        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(new GrantPermissionCommand(
+        assertThrows(AccessDeniedException.class, () -> grant(useCase, new GrantPermissionCommand(
                 alice.subjectId(),
                 groupMaintainer.authorityId(),
                 assembly.rootTarget())));
@@ -305,10 +306,10 @@ class SecurityIntegrationTest {
         GroupView team = useCase.createGroup(new CreateGroupCommand("team"));
         RightView read = useCase.createRight(new CreateRightCommand("GROUP_READ_TEST"));
         useCase.addMember(new AddMemberCommand(team.id(), alice.subjectId()));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 team.subjectId(), read.authorityId(), assembly.rootTarget()));
         RoleView groupMaintainer = useCase.getRolesAsMap().get(SecurityDefaults.GROUP_MAINTAINER_ROLE_NAME);
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 alice.subjectId(), groupMaintainer.authorityId(), groupTarget(team)));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), read.authorityId(), assembly.rootTarget()));
@@ -355,6 +356,7 @@ class SecurityIntegrationTest {
                 users,
                 rights,
                 permissions,
+                new InMemoryAllowedAuthorities(database),
                 registry,
                 hasher,
                 ids,
@@ -374,7 +376,8 @@ class SecurityIntegrationTest {
                 java.time.Duration.ofMinutes(15),
                 java.time.Duration.ofMinutes(15),
                 null);
-        SecuritySeeder seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork);
+        SecuritySeeder seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork,
+                new InMemoryAllowedAuthorities(database));
         seeder.seed(root, ADMIN_PASSWORD);
 
         User admin = users.findUserByUsername(SecurityDefaults.ADMIN_USERNAME).orElseThrow();
@@ -428,9 +431,9 @@ class SecurityIntegrationTest {
         RightView read = useCase.createRight(new CreateRightCommand("READ_SOFT_DELETE"));
         RoleView reader = useCase.createRole(new CreateRoleCommand("ReaderSoftDelete"));
         useCase.addRightToRole(new AddRightToRoleCommand(reader.id(), read.authorityId()));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 alice.subjectId(), reader.authorityId(), assembly.rootTarget()));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 alice.subjectId(), read.authorityId(), assembly.rootTarget()));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), read.authorityId(), assembly.rootTarget()));
@@ -485,7 +488,7 @@ class SecurityIntegrationTest {
         RoleView parent = useCase.createRole(new CreateRoleCommand("ParentReader"));
         useCase.addRightToRole(new AddRightToRoleCommand(nested.id(), read.authorityId()));
         useCase.addRightToRole(new AddRightToRoleCommand(parent.id(), nested.authorityId()));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 alice.subjectId(), parent.authorityId(), assembly.rootTarget()));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), read.authorityId(), assembly.rootTarget()));
@@ -518,7 +521,7 @@ class SecurityIntegrationTest {
         SecurityUseCase useCase = assembly.useCase();
         UserView alice = useCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         RoleView role = useCase.createRole(new CreateRoleCommand("OriginalRole"));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 alice.subjectId(), role.authorityId(), assembly.rootTarget()));
 
         RoleView renamed = useCase.renameRole(new RenameRoleCommand(role.id(), " RenamedRole "));
@@ -554,7 +557,7 @@ class SecurityIntegrationTest {
         UserView alice = useCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         RightView read = useCase.createRight(new CreateRightCommand("OBJECT_READ"));
         SecuredObjectId objectId = SecuredObjectId.of(object);
-        useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), read.authorityId(), objectId));
+        grant(useCase, new GrantPermissionCommand(alice.subjectId(), read.authorityId(), objectId));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), read.authorityId(), objectId));
         assertEquals(List.of(new SecuredObjectView(objectId)), useCase.getPermittedSecuredObjects(
@@ -581,7 +584,7 @@ class SecurityIntegrationTest {
 
         UserView alice = useCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         RightView read = useCase.createRight(new CreateRightCommand("OBJECT_READ_RESTART"));
-        useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), read.authorityId(), objectId));
+        grant(useCase, new GrantPermissionCommand(alice.subjectId(), read.authorityId(), objectId));
         assertEquals(List.of(new SecuredObjectView(objectId)), useCase.getPermittedSecuredObjects(
                 alice.subjectId(), read.authorityId(), TestSecuredObject.class));
 
@@ -590,7 +593,7 @@ class SecurityIntegrationTest {
         UserView restartedAlice = restartedUseCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         RightView restartedRead = restartedUseCase.createRight(new CreateRightCommand("OBJECT_READ_RESTART"));
         restartedUseCase.registerSecuredObject(new RegisterSecuredObjectCommand(new TestSecuredObject(710)));
-        restartedUseCase.grantPermission(new GrantPermissionCommand(
+        grant(restartedUseCase, new GrantPermissionCommand(
                 restartedAlice.subjectId(), restartedRead.authorityId(), objectId));
         assertEquals(List.of(new SecuredObjectView(objectId)), restartedUseCase.getPermittedSecuredObjects(
                 restartedAlice.subjectId(), restartedRead.authorityId(), TestSecuredObject.class));
@@ -617,7 +620,7 @@ class SecurityIntegrationTest {
         UserView maintainer = useCase.createUser(new CreateUserCommand("maintainer", USER_PASSWORD));
         GroupView team = useCase.createGroup(new CreateGroupCommand("team"));
         RoleView groupMaintainer = useCase.getRolesAsMap().get(SecurityDefaults.GROUP_MAINTAINER_ROLE_NAME);
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 maintainer.subjectId(), groupMaintainer.authorityId(), groupTarget(team)));
         TestSecuredObject object = new TestSecuredObject(702);
         TEST_BUSINESS_OBJECTS.put(SecuredObjectId.of(object), object);
@@ -668,7 +671,9 @@ class SecurityIntegrationTest {
         RoleView admin = useCase.getRolesAsMap().get(SecurityDefaults.ADMIN_ROLE_NAME);
         RoleView granter = useCase.createRole(new CreateRoleCommand("Granter"));
         useCase.addRightToRole(new AddRightToRoleCommand(granter.id(), grantRight.authorityId()));
-        useCase.grantPermission(new GrantPermissionCommand(carol.subjectId(), granter.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(carol.subjectId(), granter.authorityId(), root));
+        useCase.setAllowedAuthorities(new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(
+                root.typeId(), java.util.Set.of(granter.authorityId(), admin.authorityId(), grantRight.authorityId())));
 
         useCase.login(new LoginCommand("carol", USER_PASSWORD));
 
@@ -693,12 +698,12 @@ class SecurityIntegrationTest {
         GroupView admins = useCase.createGroup(new CreateGroupCommand("admins"));
         GroupView harmless = useCase.createGroup(new CreateGroupCommand("harmless"));
         GroupView outsider = useCase.createGroup(new CreateGroupCommand("outsider"));
-        useCase.grantPermission(new GrantPermissionCommand(admins.subjectId(), admin.authorityId(), root));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(admins.subjectId(), admin.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(
                 maintainer.subjectId(),
                 groupMaintainer.authorityId(),
                 groupTarget(harmless)));
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 maintainer.subjectId(), groupMaintainer.authorityId(), groupTarget(admins)));
         useCase.login(new LoginCommand("maintainer", USER_PASSWORD));
 
@@ -772,7 +777,7 @@ class SecurityIntegrationTest {
         RoleView adminRole = useCase.getRolesAsMap().get(SecurityDefaults.ADMIN_ROLE_NAME);
         UserView alice = useCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         GroupView ops = useCase.createGroup(new CreateGroupCommand("ops"));
-        useCase.grantPermission(new GrantPermissionCommand(ops.subjectId(), adminRole.authorityId(), assembly.rootTarget()));
+        grant(useCase, new GrantPermissionCommand(ops.subjectId(), adminRole.authorityId(), assembly.rootTarget()));
         useCase.addMember(new AddMemberCommand(ops.id(), alice.subjectId()));
         revokeSeedAdminPermission(useCase, assembly);
         useCase.login(new LoginCommand("alice", USER_PASSWORD));
@@ -791,7 +796,7 @@ class SecurityIntegrationTest {
         UserView alice = useCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         RoleView boss = useCase.createRole(new CreateRoleCommand("Boss"));
         useCase.addRightToRole(new AddRightToRoleCommand(boss.id(), adminRole.authorityId()));
-        useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), boss.authorityId(), assembly.rootTarget()));
+        grant(useCase, new GrantPermissionCommand(alice.subjectId(), boss.authorityId(), assembly.rootTarget()));
         revokeSeedAdminPermission(useCase, assembly);
         useCase.login(new LoginCommand("alice", USER_PASSWORD));
 
@@ -824,7 +829,7 @@ class SecurityIntegrationTest {
         RoleView reader = useCase.createRole(new CreateRoleCommand("Reader"));
         useCase.addRightToRole(new AddRightToRoleCommand(reader.id(), read.authorityId()));
 
-        useCase.grantPermission(new GrantPermissionCommand(team.subjectId(), reader.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(team.subjectId(), reader.authorityId(), root));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), read.authorityId(), root));
         assertTrue(useCase.hasPermission(team.subjectId(), reader.authorityId(), root));
@@ -839,7 +844,7 @@ class SecurityIntegrationTest {
         UserView bob = useCase.createUser(new CreateUserCommand("bob", USER_PASSWORD));
         GroupView team = useCase.createGroup(new CreateGroupCommand("team"));
         RightView read = useCase.createRight(new CreateRightCommand("READ"));
-        useCase.grantPermission(new GrantPermissionCommand(team.subjectId(), read.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(team.subjectId(), read.authorityId(), root));
 
         assertFalse(useCase.hasPermission(bob.subjectId(), read.authorityId(), root));
     }
@@ -851,7 +856,7 @@ class SecurityIntegrationTest {
         SecuredObjectId root = assembly.rootTarget();
         UserView alice = useCase.createUser(new CreateUserCommand("alice", USER_PASSWORD));
         RightView read = useCase.createRight(new CreateRightCommand("READ"));
-        useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), read.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(alice.subjectId(), read.authorityId(), root));
 
         List<SecuredObjectView> permitted = useCase.getPermittedSecuredObjects(
                 alice.subjectId(),
@@ -871,8 +876,8 @@ class SecurityIntegrationTest {
         RightView read = useCase.createRight(new CreateRightCommand("READ"));
         GrantPermissionCommand command = new GrantPermissionCommand(team.subjectId(), read.authorityId(), root);
 
-        PermissionView first = useCase.grantPermission(command);
-        PermissionView second = useCase.grantPermission(command);
+        PermissionView first = grant(useCase, command);
+        PermissionView second = grant(useCase, command);
 
         assertEquals(first.id(), second.id());
     }
@@ -888,7 +893,7 @@ class SecurityIntegrationTest {
         useCase.addMember(new AddMemberCommand(team.id(), alice.subjectId()));
         useCase.addMember(new AddMemberCommand(organisation.id(), team.subjectId()));
         RightView readAll = useCase.createRight(new CreateRightCommand("READ_ALL"));
-        useCase.grantPermission(new GrantPermissionCommand(organisation.subjectId(), readAll.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(organisation.subjectId(), readAll.authorityId(), root));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), readAll.authorityId(), root));
     }
@@ -915,7 +920,7 @@ class SecurityIntegrationTest {
         RoleView superWriter = useCase.createRole(new CreateRoleCommand("SuperWriter"));
         useCase.addRightToRole(new AddRightToRoleCommand(writer.id(), write.authorityId()));
         useCase.addRightToRole(new AddRightToRoleCommand(superWriter.id(), writer.authorityId()));
-        useCase.grantPermission(new GrantPermissionCommand(alice.subjectId(), superWriter.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(alice.subjectId(), superWriter.authorityId(), root));
 
         assertTrue(useCase.hasPermission(alice.subjectId(), write.authorityId(), root));
     }
@@ -987,7 +992,7 @@ class SecurityIntegrationTest {
         SecurityUseCase useCase = assembly.useCase();
         UserView user = useCase.createUser(new CreateUserCommand(username, USER_PASSWORD));
         RoleView adminRole = useCase.getRolesAsMap().get(SecurityDefaults.ADMIN_ROLE_NAME);
-        useCase.grantPermission(new GrantPermissionCommand(
+        grant(useCase, new GrantPermissionCommand(
                 user.subjectId(),
                 adminRole.authorityId(),
                 assembly.rootTarget()));
@@ -1002,6 +1007,17 @@ class SecurityIntegrationTest {
                 .findFirst()
                 .orElseThrow();
         useCase.revokePermission(permission.id());
+    }
+
+    private static PermissionView grant(SecurityUseCase useCase, GrantPermissionCommand command) {
+        java.util.Set<AuthorityId> authorityIds = new java.util.LinkedHashSet<>(useCase
+                .getAllowedAuthorities(command.target().typeId()).stream()
+                .map(de.oopexpert.security.ports.inbound.view.AllowedAuthorityView::authorityId)
+                .toList());
+        authorityIds.add(command.authorityId());
+        useCase.setAllowedAuthorities(new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(
+                command.target().typeId(), authorityIds));
+        return useCase.grantPermission(command);
     }
 
     private static UserView userNamed(SecurityUseCase useCase, String name) {

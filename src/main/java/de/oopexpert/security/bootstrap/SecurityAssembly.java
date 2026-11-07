@@ -2,6 +2,7 @@ package de.oopexpert.security.bootstrap;
 
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryIdGenerator;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionRepository;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAllowedAuthorities;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
@@ -10,6 +11,7 @@ import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAuditEventStore;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAuditEventListener;
 import de.oopexpert.security.adapters.outbound.inmemory.SecuredObjectResolverRouter;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySession;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemorySessionTokenStore;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUserRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryUnitOfWork;
 import de.oopexpert.security.adapters.outbound.inmemory.Pbkdf2PasswordHasher;
@@ -33,6 +35,7 @@ import de.oopexpert.security.domain.service.SubjectHierarchyResolver;
 import de.oopexpert.security.domain.service.UserValidation;
 import de.oopexpert.security.ports.inbound.SecurityUseCase;
 import de.oopexpert.security.ports.outbound.AuditPort;
+import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.BusinessObjectResolverPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
@@ -40,6 +43,7 @@ import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.SecuredObjectResolverPort;
+import de.oopexpert.security.ports.outbound.SessionTokenPort;
 import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
 
@@ -52,7 +56,7 @@ public final class SecurityAssembly {
     private final SecurityUseCase useCase;
     private final SecuredObjectId rootTarget;
     private final String initialAdminPassword;
-    private final PostgresSecurityStore sessionTokens;
+    private final SessionTokenPort sessionTokens;
     private final InMemorySession session;
     private final DataSource dataSource;
     private final BusinessObjectResolverPort businessObjectResolver;
@@ -61,7 +65,7 @@ public final class SecurityAssembly {
             SecurityUseCase useCase,
             SecuredObjectId rootTarget,
             String initialAdminPassword,
-            PostgresSecurityStore sessionTokens,
+            SessionTokenPort sessionTokens,
             InMemorySession session,
             DataSource dataSource,
             BusinessObjectResolverPort businessObjectResolver) {
@@ -89,6 +93,7 @@ public final class SecurityAssembly {
         UserRepositoryPort userRepository;
         RightRepositoryPort rightRepository;
         PermissionRepositoryPort permissionRepository;
+        AllowedAuthoritiesPort allowedAuthorities;
         SecuredObjectResolverPort securedObjectResolver;
         IdGeneratorPort idGenerator;
         UnitOfWorkPort unitOfWork;
@@ -96,12 +101,14 @@ public final class SecurityAssembly {
         InMemoryAuditEventStore inMemoryAudit = null;
         InMemorySession session = new InMemorySession();
         PostgresSecurityStore postgresStore = null;
+        SessionTokenPort sessionTokens;
         DataSource dataSource = config.dataSource();
         if (dataSource == null) {
             InMemorySecurityDatabase database = new InMemorySecurityDatabase();
             InMemoryUserRepository inMemoryUsers = new InMemoryUserRepository(database);
             InMemoryRightRepository inMemoryRights = new InMemoryRightRepository(database);
             InMemoryPermissionRepository inMemoryPermissions = new InMemoryPermissionRepository(database);
+            allowedAuthorities = new InMemoryAllowedAuthorities(database);
             InMemorySecuredObjectRegistry internalRegistry = new InMemorySecuredObjectRegistry();
             userRepository = inMemoryUsers;
             rightRepository = inMemoryRights;
@@ -109,6 +116,7 @@ public final class SecurityAssembly {
             securedObjectResolver = new SecuredObjectResolverRouter(internalRegistry, businessObjectResolver);
             idGenerator = new InMemoryIdGenerator(database);
             loginAttempts = new InMemoryLoginAttemptTracker();
+            sessionTokens = new InMemorySessionTokenStore(session, userRepository);
             inMemoryAudit = new InMemoryAuditEventStore();
             unitOfWork = new InMemoryUnitOfWork(database, internalRegistry, inMemoryAudit);
             audit = new AuditEventPublisher(
@@ -117,6 +125,8 @@ public final class SecurityAssembly {
                             new AuditLogListener(audit)));
         } else {
             postgresStore = new PostgresSecurityStore(dataSource, businessObjectResolver, session);
+            allowedAuthorities = postgresStore;
+            sessionTokens = postgresStore;
             userRepository = postgresStore;
             rightRepository = postgresStore;
             permissionRepository = postgresStore;
@@ -164,6 +174,7 @@ public final class SecurityAssembly {
                 userRepository,
                 rightRepository,
                 permissionRepository,
+                allowedAuthorities,
                 securedObjectResolver,
                 passwordHasher,
                 idGenerator,
@@ -182,7 +193,7 @@ public final class SecurityAssembly {
                 config.loginFailureThreshold(),
                 config.loginFailureWindow(),
                 config.loginLockoutDuration(),
-                postgresStore);
+                sessionTokens);
 
         String password = config.initialAdminPassword() != null
                 ? config.initialAdminPassword()
@@ -193,11 +204,12 @@ public final class SecurityAssembly {
                 permissionRepository,
                 passwordHasher,
                 idGenerator,
-                unitOfWork);
+                unitOfWork,
+                allowedAuthorities);
         boolean adminCreated = seeder.seed(rootTarget, password);
 
         return new SecurityAssembly(applicationService, rootTarget, adminCreated ? password : null,
-                postgresStore, session, dataSource, businessObjectResolver);
+                sessionTokens, session, dataSource, businessObjectResolver);
     }
 
     private static String generatePassword() {
@@ -226,9 +238,8 @@ public final class SecurityAssembly {
         return Optional.ofNullable(initialAdminPassword);
     }
 
-    public Optional<de.oopexpert.security.ports.outbound.SessionTokenPort> sessionTokens() {
-        return Optional.ofNullable(sessionTokens)
-                .map(tokens -> tokens);
+    public Optional<SessionTokenPort> sessionTokens() {
+        return Optional.ofNullable(sessionTokens);
     }
 
     public void logoutSessionToken(String token) {
@@ -247,11 +258,20 @@ public final class SecurityAssembly {
     }
 
     public boolean authenticateSessionToken(String token) {
-        return sessionTokens != null && sessionTokens.authenticate(token);
+        if (sessionTokens == null) {
+            session.clear();
+            return false;
+        }
+        return sessionTokens.authenticate(token);
     }
 
     public SecurityAssembly withAuthenticatedSession(String token) {
-        if (sessionTokens == null || !sessionTokens.authenticate(token)) {
+        if (sessionTokens == null) {
+            session.clear();
+            throw new IllegalStateException("Session-Token ist ungueltig oder abgelaufen");
+        }
+        if (!sessionTokens.authenticate(token)) {
+            session.clear();
             throw new IllegalStateException("Session-Token ist ungueltig oder abgelaufen");
         }
         return this;

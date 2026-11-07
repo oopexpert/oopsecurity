@@ -38,7 +38,8 @@ class SecurityRightsTest {
         Set<SecurityAction> all = EnumSet.copyOf(SecurityRights.groupMaintainerActions());
         all.addAll(SecurityRights.administratorDirectActions());
 
-        assertEquals(EnumSet.allOf(SecurityAction.class), all);
+        assertTrue(all.containsAll(EnumSet.allOf(SecurityAction.class)));
+        assertTrue(SecurityRights.administratorDirectActions().contains(SecurityAction.ALLOWED_AUTHORITIES_SET));
         for (SecurityAction action : SecurityRights.groupMaintainerActions()) {
             assertFalse(SecurityRights.administratorDirectActions().contains(action));
         }

@@ -22,15 +22,18 @@ import de.oopexpert.security.domain.model.AbstractUser;
 import de.oopexpert.security.domain.model.Group;
 import de.oopexpert.security.domain.model.Permission;
 import de.oopexpert.security.domain.model.Right;
+import de.oopexpert.security.domain.model.Role;
 import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.SecuritySystem;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.exception.AuthorityNotAllowedForTypeException;
 import de.oopexpert.security.domain.model.exception.LastAdminRightRevokeException;
 import de.oopexpert.security.domain.model.exception.NotFoundException;
 import de.oopexpert.security.domain.model.ids.AuthorityId;
 import de.oopexpert.security.domain.model.ids.GroupId;
 import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.RightId;
+import de.oopexpert.security.domain.model.ids.RoleId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
@@ -59,6 +62,7 @@ class SecurityApplicationServicePermissionTest {
         Right read = right(1, "READ");
         when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
         when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        h.allowAuthority(READ_ID);
         when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
         when(h.idGenerator.nextPermissionId()).thenReturn(new PermissionId(9));
         when(h.permissionRepository.save(any(Permission.class))).thenAnswer(call -> call.getArgument(0));
@@ -80,6 +84,7 @@ class SecurityApplicationServicePermissionTest {
         Permission existing = permission(2, alice, read, target(1));
         when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
         when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        h.allowAuthority(READ_ID);
         when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
         when(h.permissionRepository.findByTriple(alice, read, target(1))).thenReturn(Optional.of(existing));
 
@@ -97,6 +102,44 @@ class SecurityApplicationServicePermissionTest {
 
         assertThrows(NotFoundException.class,
                 () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1))));
+
+        verify(h.permissionRepository, never()).save(any());
+    }
+
+    @Test
+    void grantPermissionRejectsAuthorityNotExplicitlyAllowedForType() {
+        ServiceHarness h = new ServiceHarness();
+        User alice = user(1, "alice");
+        Right read = right(1, "READ");
+        when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
+        when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+
+        assertThrows(AuthorityNotAllowedForTypeException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1))));
+
+        verify(h.permissionRepository, never()).save(any());
+    }
+
+    @Test
+    void grantPermissionDoesNotInferAllowedRightsFromRoleContentsOrRolesFromRights() {
+        ServiceHarness h = new ServiceHarness();
+        User alice = user(1, "alice");
+        Right read = right(1, "READ");
+        Role reader = new Role(2, "Reader");
+        reader.addRight(read);
+        AuthorityId readerId = AuthorityId.of(new RoleId(2));
+        when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
+        when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        when(h.rightRepository.findById(readerId)).thenReturn(Optional.of(reader));
+        when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+
+        h.allowAuthority(readerId);
+        assertThrows(AuthorityNotAllowedForTypeException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1))));
+        h.allowAuthority(READ_ID);
+        assertThrows(AuthorityNotAllowedForTypeException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, readerId, target(1))));
 
         verify(h.permissionRepository, never()).save(any());
     }

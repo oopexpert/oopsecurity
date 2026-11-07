@@ -3,10 +3,12 @@ package de.oopexpert.security.application;
 import static de.oopexpert.security.testsupport.TestFixtures.target;
 import static de.oopexpert.security.testsupport.TestFixtures.user;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 
 import de.oopexpert.security.domain.service.AdministrationPolicy;
@@ -15,6 +17,7 @@ import de.oopexpert.security.domain.service.SecurityAccessPolicy;
 import de.oopexpert.security.domain.service.SubjectHierarchyResolver;
 import de.oopexpert.security.domain.service.UserValidation;
 import de.oopexpert.security.ports.outbound.AuditPort;
+import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.ClockPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
 import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
@@ -27,6 +30,7 @@ import de.oopexpert.security.ports.outbound.SessionPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
 import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -40,6 +44,7 @@ final class ServiceHarness {
     final UserRepositoryPort userRepository = mock(UserRepositoryPort.class);
     final RightRepositoryPort rightRepository = mock(RightRepositoryPort.class);
     final PermissionRepositoryPort permissionRepository = mock(PermissionRepositoryPort.class);
+    final AllowedAuthoritiesPort allowedAuthorities = mock(AllowedAuthoritiesPort.class);
     final SecuredObjectResolverPort securedObjectResolver = mock(SecuredObjectResolverPort.class);
     final PasswordHasherPort passwordHasher = mock(PasswordHasherPort.class);
     final IdGeneratorPort idGenerator = mock(IdGeneratorPort.class);
@@ -88,6 +93,7 @@ final class ServiceHarness {
             userRepository,
             rightRepository,
             permissionRepository,
+            allowedAuthorities,
             securedObjectResolver,
             passwordHasher,
             idGenerator,
@@ -107,5 +113,9 @@ final class ServiceHarness {
             java.time.Duration.ofMinutes(15),
             java.time.Duration.ofMinutes(15),
             sessionTokens);
+    }
+
+    void allowAuthority(AuthorityId authorityId) {
+        when(allowedAuthorities.findAllowedAuthorities(anyString())).thenReturn(Set.of(authorityId));
     }
 }

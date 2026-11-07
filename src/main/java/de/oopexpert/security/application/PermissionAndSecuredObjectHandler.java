@@ -9,6 +9,8 @@ import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.SecurityAction;
 import de.oopexpert.security.domain.model.SecuritySystem;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.exception.AuthorityNotAllowedForTypeException;
+import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 import de.oopexpert.security.domain.model.exception.NotFoundException;
 import de.oopexpert.security.domain.model.exception.SecuredObjectAlreadyRegisteredException;
 import de.oopexpert.security.domain.model.exception.SystemObjectProtectedException;
@@ -22,13 +24,16 @@ import de.oopexpert.security.domain.service.SecurityAccessPolicy;
 import de.oopexpert.security.domain.service.SubjectHierarchyResolver;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
+import de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
+import de.oopexpert.security.ports.inbound.view.AllowedAuthorityView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
 import de.oopexpert.security.ports.inbound.view.SecuredObjectView;
 import de.oopexpert.security.ports.inbound.view.UserView;
-import de.oopexpert.security.ports.outbound.IdGeneratorPort;
+import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.ClockPort;
+import de.oopexpert.security.ports.outbound.IdGeneratorPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.SecuredObjectResolverPort;
@@ -47,6 +52,7 @@ final class PermissionAndSecuredObjectHandler {
     private final UserRepositoryPort userRepository;
     private final RightRepositoryPort rightRepository;
     private final PermissionRepositoryPort permissionRepository;
+    private final AllowedAuthoritiesPort allowedAuthorities;
     private final SecuredObjectResolverPort securedObjectResolver;
     private final IdGeneratorPort idGenerator;
     private final SubjectHierarchyResolver subjectHierarchyResolver;
@@ -62,6 +68,7 @@ final class PermissionAndSecuredObjectHandler {
             UserRepositoryPort userRepository,
             RightRepositoryPort rightRepository,
             PermissionRepositoryPort permissionRepository,
+            AllowedAuthoritiesPort allowedAuthorities,
             SecuredObjectResolverPort securedObjectResolver,
             IdGeneratorPort idGenerator,
             SubjectHierarchyResolver subjectHierarchyResolver,
@@ -75,6 +82,7 @@ final class PermissionAndSecuredObjectHandler {
         this.userRepository = Objects.requireNonNull(userRepository);
         this.rightRepository = Objects.requireNonNull(rightRepository);
         this.permissionRepository = Objects.requireNonNull(permissionRepository);
+        this.allowedAuthorities = Objects.requireNonNull(allowedAuthorities);
         this.securedObjectResolver = Objects.requireNonNull(securedObjectResolver);
         this.idGenerator = Objects.requireNonNull(idGenerator);
         this.subjectHierarchyResolver = Objects.requireNonNull(subjectHierarchyResolver);
@@ -131,16 +139,20 @@ final class PermissionAndSecuredObjectHandler {
         AbstractUser subject = requireSubject(command.subjectId());
         AbstractRight authority = requireAuthority(command.authorityId());
         SecuredObjectId target = command.target();
+        Objects.requireNonNull(target, "target must not be null");
 
         securedObjectResolver.resolve(target).orElseThrow(() -> new NotFoundException("SecuredObject", target));
+        if (!allowedAuthorities.findAllowedAuthorities(target.typeId()).contains(authority.getAuthorityId())) {
+            throw new AuthorityNotAllowedForTypeException(authority.getAuthorityId(), target.typeId());
+        }
         Optional<Permission> existing = permissionRepository.findByTriple(subject, authority, target);
         if (existing.isPresent()) {
             return ViewMapper.toView(existing.get());
         }
-
         accessPolicy.assertNoEscalation(
                 guard.principal(), authority, target, rootTarget,
                 permissionRepository.findAll(), userRepository.findAllGroups());
+
         Permission permission = new Permission(idGenerator.nextPermissionId(), subject, authority, target);
         return ViewMapper.toView(permissionRepository.save(permission));
     }
@@ -239,6 +251,39 @@ final class PermissionAndSecuredObjectHandler {
         return result;
     }
 
+    List<AllowedAuthorityView> getAllowedAuthorities(String typeId) {
+        guard.require(SecurityAction.ALLOWED_AUTHORITIES_READ, rootTarget);
+        String securedTypeId = Objects.requireNonNull(typeId, "typeId must not be null");
+        if (securedTypeId.isBlank()) {
+            throw new DomainInvariantException("Der gesicherte Objekttyp darf nicht leer sein.");
+        }
+        return allowedAuthorities.findAllowedAuthorities(securedTypeId).stream()
+                .map(authorityId -> findActiveAuthority(authorityId)
+                        .map(authority -> new AllowedAuthorityView(authority.getAuthorityId(), authority.getName())))
+                .flatMap(Optional::stream)
+                .sorted(java.util.Comparator.comparing(AllowedAuthorityView::name)
+                        .thenComparing(view -> view.authorityId().type().name())
+                        .thenComparingLong(view -> view.authorityId().value()))
+                .toList();
+    }
+
+    void setAllowedAuthorities(SetAllowedAuthoritiesCommand command) {
+        guard.require(SecurityAction.ALLOWED_AUTHORITIES_SET, rootTarget);
+        Objects.requireNonNull(command, "command must not be null");
+        String typeId = Objects.requireNonNull(command.typeId(), "typeId must not be null");
+        if (typeId.isBlank()) {
+            throw new DomainInvariantException("Der gesicherte Objekttyp darf nicht leer sein.");
+        }
+        Set<AuthorityId> authorityIds = Set.copyOf(
+                Objects.requireNonNull(command.authorityIds(), "authorityIds must not be null"));
+        for (AuthorityId authorityId : authorityIds) {
+            requireAuthority(authorityId);
+        }
+        allowedAuthorities.setAllowedAuthorities(typeId, authorityIds);
+        audit.publish(new AuditEvent(clock.currentTimeMillis(), guard.principal().getName(),
+                SecurityAction.ALLOWED_AUTHORITIES_SET.name(), typeId, AuditEvent.Outcome.SUCCESS));
+    }
+
     private void requireReadAccessTo(SubjectId subjectId) {
         Objects.requireNonNull(subjectId, "subjectId must not be null");
         User principal = guard.principal();
@@ -254,7 +299,19 @@ final class PermissionAndSecuredObjectHandler {
 
     private AbstractRight requireAuthority(AuthorityId authorityId) {
         Objects.requireNonNull(authorityId, "authorityId must not be null");
-        return rightRepository.findById(authorityId).orElseThrow(() -> new NotFoundException("Authority", authorityId));
+        return findActiveAuthority(authorityId).orElseThrow(() -> new NotFoundException("Authority", authorityId));
+    }
+
+    private Optional<AbstractRight> findActiveAuthority(AuthorityId authorityId) {
+        Optional<AbstractRight> authority = rightRepository.findById(authorityId);
+        if (authority.isPresent()) {
+            return authority.filter(value -> !value.isDeleted());
+        }
+        return authorityId.isRight()
+                ? rightRepository.findRightById(authorityId.asRightId()).map(right -> (AbstractRight) right)
+                        .filter(value -> !value.isDeleted())
+                : rightRepository.findRoleById(authorityId.asRoleId()).map(role -> (AbstractRight) role)
+                        .filter(value -> !value.isDeleted());
     }
 
     private Permission requirePermission(PermissionId permissionId) {

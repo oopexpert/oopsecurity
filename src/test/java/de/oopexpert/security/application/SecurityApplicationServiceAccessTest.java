@@ -345,6 +345,27 @@ class SecurityApplicationServiceAccessTest {
     }
 
     @Test
+    void allowedAuthorityQueriesAndUpdatesRequireTheirOwnActionsBeforeRepositoryAccess() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.ALLOWED_AUTHORITIES_SET), any());
+
+        assertThrows(AccessDeniedException.class, () -> h.service.setAllowedAuthorities(
+                new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand("example.Document", Set.of())));
+
+        verifyNoInteractions(h.allowedAuthorities);
+    }
+
+    @Test
+    void allowedAuthorityQueryRequiresItsOwnActionBeforeRepositoryAccess() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.ALLOWED_AUTHORITIES_READ), any());
+
+        assertThrows(AccessDeniedException.class, () -> h.service.getAllowedAuthorities("example.Document"));
+
+        verifyNoInteractions(h.allowedAuthorities);
+    }
+
+    @Test
     void mutationsCheckTheRootTarget() {
         ServiceHarness h = new ServiceHarness();
         when(h.idGenerator.nextGroupId()).thenReturn(new GroupId(5));
@@ -443,6 +464,7 @@ class SecurityApplicationServiceAccessTest {
         Right read = right(1, "READ");
         when(h.userRepository.findById(PRINCIPAL_ID)).thenReturn(Optional.of(h.principal));
         when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        h.allowAuthority(READ_ID);
         when(h.authorizationPolicy.isPermitted(eq(h.principal), eq(read), eq(target(1)), any(), any()))
                 .thenReturn(true);
 
@@ -496,6 +518,7 @@ class SecurityApplicationServiceAccessTest {
         when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
         when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
         when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+        h.allowAuthority(READ_ID);
         doThrow(new PrivilegeEscalationException("READ")).when(h.accessPolicy)
                 .assertNoEscalation(eq(h.principal), eq(read), eq(target(1)), eq(h.rootTarget), any(), any());
 
@@ -513,6 +536,7 @@ class SecurityApplicationServiceAccessTest {
         when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
         when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
         when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+        h.allowAuthority(READ_ID);
         when(h.permissionRepository.findByTriple(alice, read, target(1)))
                 .thenReturn(Optional.of(permission(2, alice, read, target(1))));
 

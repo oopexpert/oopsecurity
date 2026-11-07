@@ -32,6 +32,7 @@ import de.oopexpert.security.domain.model.ids.RoleId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
+import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.RightRepositoryPort;
@@ -113,6 +114,19 @@ class SecuritySeederTest {
         assertEquals(admin, permission.getSubject());
         assertEquals(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME), permission.getAuthority());
         assertEquals(ROOT, permission.getTarget());
+        assertEquals(Set.of(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME).getAuthorityId()),
+                h.allowedAuthorities);
+    }
+
+    @Test
+    void bootstrapAllowsOnlyTheExactAdministratorRoleOnRootType() {
+        SeederHarness h = new SeederHarness();
+
+        h.seeder.seed(ROOT, "initial-password");
+
+        assertEquals(Set.of(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME).getAuthorityId()),
+                h.allowedAuthorities);
+        assertFalse(h.allowedAuthorities.contains(h.rightsByName.get(SecurityDefaults.ADMIN_RIGHT_NAME).getAuthorityId()));
     }
 
     @Test
@@ -222,7 +236,7 @@ class SecuritySeederTest {
             }
         };
         SecuritySeeder seeder = new SecuritySeeder(
-                users, rights, failingPermissions, hasher, ids, unitOfWork);
+                users, rights, failingPermissions, hasher, ids, unitOfWork, mock(AllowedAuthoritiesPort.class));
 
         assertThrows(IllegalStateException.class, () -> seeder.seed(ROOT, "initial-password"));
 
@@ -263,6 +277,7 @@ class SecuritySeederTest {
         final Map<String, Role> rolesByName = new HashMap<>();
         final Map<String, User> usersByName = new HashMap<>();
         final List<Permission> savedPermissions = new ArrayList<>();
+        final Set<de.oopexpert.security.domain.model.ids.AuthorityId> allowedAuthorities = new HashSet<>();
         final SecuritySeeder seeder;
 
         SeederHarness() {
@@ -348,7 +363,16 @@ class SecuritySeederTest {
                 public void publishAuditIndependently(de.oopexpert.security.domain.model.AuditEvent event) {
                 }
             };
-            this.seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork);
+            AllowedAuthoritiesPort allowedPort = mock(AllowedAuthoritiesPort.class);
+            when(allowedPort.findAllowedAuthorities(any())).thenReturn(Set.of());
+            doAnswer(call -> {
+                @SuppressWarnings("unchecked")
+                Set<de.oopexpert.security.domain.model.ids.AuthorityId> authorities = call.getArgument(1);
+                allowedAuthorities.clear();
+                allowedAuthorities.addAll(authorities);
+                return null;
+            }).when(allowedPort).setAllowedAuthorities(any(), any());
+            this.seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork, allowedPort);
         }
     }
 }

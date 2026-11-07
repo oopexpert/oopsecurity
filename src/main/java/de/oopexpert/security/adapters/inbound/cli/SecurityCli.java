@@ -35,12 +35,14 @@ import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
+import de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
 import de.oopexpert.security.ports.inbound.view.RightView;
 import de.oopexpert.security.ports.inbound.view.RoleView;
 import de.oopexpert.security.ports.inbound.view.UserView;
 import de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView;
+import de.oopexpert.security.ports.inbound.view.AllowedAuthorityView;
 import de.oopexpert.security.ports.outbound.SessionTokenPort;
 
 import java.io.PrintStream;
@@ -208,7 +210,7 @@ public final class SecurityCli {
                         "create-right", "rename-right", "delete-right", "create-role", "rename-role",
                         "delete-role", "add-right", "remove-right", "register-object", "unregister-object",
                         "grant", "revoke", "permissions", "effective", "check", "login", "passwd",
-                        "revoke-user-sessions", "logout", "whoami", "config", "help", "quit"));
+                        "revoke-user-sessions", "allowed-authorities", "logout", "whoami", "config", "help", "quit"));
             }
             case "users" -> printUsers(output);
             case "groups" -> printGroups(output);
@@ -238,6 +240,7 @@ public final class SecurityCli {
             case "permissions" -> printPermissions(parts, output);
             case "effective" -> printEffectivePermissions(parts, output);
             case "check" -> check(parts, output);
+            case "allowed-authorities" -> allowedAuthorities(parts, output);
             case "login" -> login(parts, scanner, output);
             case "passwd" -> changePassword(parts, scanner, output);
             case "logout" -> logout(output);
@@ -474,6 +477,48 @@ public final class SecurityCli {
         printPermission(permission, output);
     }
 
+    private void allowedAuthorities(String[] parts, PrintStream output) {
+        requireArgs(parts, 2, "allowed-authorities <typeId> [set [right|role <authorityId> ...]]");
+        if (parts.length == 2) {
+            printAllowedAuthorities(parts[1], output);
+            return;
+        }
+        if (parts.length == 3 && "set".equalsIgnoreCase(parts[2])) {
+            useCase.setAllowedAuthorities(new SetAllowedAuthoritiesCommand(parts[1], java.util.Set.of()));
+            lastResult = java.util.Map.of("typeId", parts[1], "authorities", List.of());
+            output.println("Freigegebene Authorities entfernt.");
+            return;
+        }
+        if ("list".equalsIgnoreCase(parts[2])) {
+            requireExactArgs(parts, 3, "allowed-authorities <typeId> list");
+            printAllowedAuthorities(parts[1], output);
+            return;
+        }
+        if (!"set".equalsIgnoreCase(parts[2])) {
+            throw new IllegalArgumentException("Verwende 'list' oder 'set' fuer allowed-authorities.");
+        }
+        int firstPair = 3;
+        if ((parts.length - firstPair) % 2 != 0) {
+            throw new IllegalArgumentException("Authorities muessen als Typ-ID-Paare angegeben werden.");
+        }
+        java.util.Set<AuthorityId> authorityIds = new java.util.LinkedHashSet<>();
+        for (int index = firstPair; index < parts.length; index += 2) {
+            authorityIds.add(parseAuthority(parts[index], parts[index + 1]));
+        }
+        useCase.setAllowedAuthorities(new SetAllowedAuthoritiesCommand(parts[1], authorityIds));
+        lastResult = java.util.Map.of("typeId", parts[1], "authorityIds", authorityIds);
+        output.println("Freigegebene Authorities gespeichert.");
+    }
+
+    private void printAllowedAuthorities(String typeId, PrintStream output) {
+        List<AllowedAuthorityView> authorities = useCase.getAllowedAuthorities(typeId);
+        lastResult = java.util.Map.of("typeId", typeId, "authorities", authorities);
+        for (AllowedAuthorityView authority : authorities) {
+            output.printf("%s id=%d name=%s%n", authority.authorityId().type().name().toLowerCase(Locale.ROOT),
+                    authority.authorityId().value(), authority.name());
+        }
+    }
+
     private void revoke(String[] parts, PrintStream output) {
         requireArgs(parts, 2, "revoke <permissionId>");
         PermissionId id = new PermissionId(parseLong(parts[1]));
@@ -702,6 +747,7 @@ public final class SecurityCli {
                   remove-right <roleId> <right|role> <authorityId>
                   register-object <id> <typeId>
                   unregister-object <id> <typeId>
+                  allowed-authorities <typeId> [set [right|role <authorityId> ...]]
                   grant <user|group> <subjectId> <right|role> <authorityId> [targetId targetType]
                   revoke <permissionId>
                   permissions <user|group> <subjectId>

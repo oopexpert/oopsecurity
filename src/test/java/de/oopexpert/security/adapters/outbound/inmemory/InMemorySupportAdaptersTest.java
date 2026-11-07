@@ -13,12 +13,35 @@ import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.RightId;
 import de.oopexpert.security.domain.model.ids.RoleId;
 import de.oopexpert.security.domain.model.ids.UserId;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
 
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
 class InMemorySupportAdaptersTest {
+
+    @Test
+    void allowedAuthoritiesAreExactImmutableSetsScopedByTypeAndTransactional() {
+        InMemorySecurityDatabase database = new InMemorySecurityDatabase();
+        InMemoryAllowedAuthorities allowedAuthorities = new InMemoryAllowedAuthorities(database);
+        AuthorityId right = AuthorityId.of(new RightId(1));
+        AuthorityId role = AuthorityId.of(new RoleId(1));
+        InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(database, new InMemorySecuredObjectRegistry());
+
+        assertTrue(allowedAuthorities.findAllowedAuthorities("example.Document").isEmpty());
+        allowedAuthorities.setAllowedAuthorities("example.Document", Set.of(right));
+        assertEquals(Set.of(right), allowedAuthorities.findAllowedAuthorities("example.Document"));
+        assertTrue(allowedAuthorities.findAllowedAuthorities("example.Invoice").isEmpty());
+        assertThrows(UnsupportedOperationException.class,
+                () -> allowedAuthorities.findAllowedAuthorities("example.Document").add(role));
+        assertThrows(IllegalStateException.class, () -> unitOfWork.execute(() -> {
+            allowedAuthorities.setAllowedAuthorities("example.Document", Set.of(role));
+            throw new IllegalStateException("rollback");
+        }));
+        assertEquals(Set.of(right), allowedAuthorities.findAllowedAuthorities("example.Document"));
+    }
 
     @Test
     void idGeneratorCountsUpPerKind() {
