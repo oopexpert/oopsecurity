@@ -2,7 +2,7 @@
 
 ## Zweck, Geltung und Quellenstand
 
-Dieses Dokument definiert den HTTP/JSON-Vertrag fuer die unabhaengige React-Anwendung `../web-admin/` im funktionalen Endzustand der Phasen 0 bis 3. Sie ist ein Workspace-Geschwister des Bibliotheks-Repos `security/` und vom statischen `../showcase/` getrennt. Es deckt die browserrelevanten `SecurityUseCase`-Operationen aus `stories.md` ab. `revokeUserCliSessions`, `getRolesAsMap`, Audit-Abfragen und nicht vorhandene Bibliotheksoperationen sind bewusst nicht enthalten.
+Dieses Dokument definiert den HTTP/JSON-Vertrag fuer die unabhaengige React-Anwendung `../web-admin/` im funktionalen Endzustand der Phasen 0 bis 3. Sie ist ein Workspace-Geschwister des Bibliotheks-Repos `security/` und vom statischen `../showcase/` getrennt. Es deckt die browserrelevanten `SecurityUseCase`-Operationen aus `stories.md` ab. `revokeUserCliSessions`, `getRolesAsMap` und nicht vorhandene Bibliotheksoperationen sind bewusst nicht enthalten.
 
 Der Vertrag ist eine Adapter-API, keine neue Bibliotheks-API: HTTP-Handler uebersetzen Request-DTOs in vorhandene Commands/IDs, rufen synchron `SecurityUseCase` auf und serialisieren ausschliesslich Views/Ergebnisse. Rechte, gefilterte Lesezugriffe, Validierungen und Ablehnungen bleiben Sache der Bibliothek. Der Vertrag folgt `design.md`: Java-17-`HttpServer`, gleich-origin statische React-App, Loopback-only, InMemory-Runtime, HttpOnly-Sessioncookie, Synchronizer-CSRF und Reset durch Austausch der Runtime.
 
@@ -171,6 +171,28 @@ Response `UserView`: `{ "id": number, "name": string, "passwordChangeRequired": 
 **Objekt-Registrierung ist absichtlich kein beliebiges Instanziieren:** `RegisterSecuredObjectCommand` braucht ein echtes `SecuredObject`, waehrend die ID allein kein solches Objekt erzeugt. Request-`typeId`/`id` ist nur eine Referenz; der Adapter muss sie gegen eine serverseitig konfigurierte, typisierte Demo-Objekt-Allowlist und den `BusinessObjectResolverPort` aufloesen und das kanonische Objekt an den Command geben. Unbekanntes oder nicht aufloesbares Objekt wird abgelehnt (404 oder 400 entsprechend Adapterfehler), niemals als Client-generierter Platzhalter registriert. Die konkreten Business-Typen sind im geprueften Vertrag nicht festgelegt. Bibliothekseigene `SecuritySystem`-/`Group`-Targets koennen nur dann direkt registriert werden, wenn der konkrete Commandpfad/Resolver sie erlaubt; nicht als freie Web-Objekte voraussetzen.
 
 Die Listenansicht kann registrierte Ziel-IDs nicht aus `getPermittedSecuredObjects` ableiten, da diese Abfrage Autoritaet und Subjekt voraussetzt. Falls die UI eine Auswahl registrierbarer Demo-Objekte benoetigt, darf Implementierung eine separate, nur aus der festen serverseitigen Demo-Katalog-Allowlist erzeugte Route `GET /secured-objects/catalog` (Response `{ "items": [{"id":number,"typeId":string,"label":string}] }`) anbieten. Das ist kein `SecurityUseCase` und darf keine Repositories oder versteckte Vollzugriffe exponieren; im Vertrag als Adapter-Discovery optional markiert.
+
+## Lokaler Auditverlauf (WA-9)
+
+Der Auditverlauf ist eine **Web-Admin-eigene, fluechtige Lesefunktion** und keine neue Bibliotheks- oder `SecurityUseCase`-Operation. Er zeigt nur Ereignisse, die der Web-Admin-Audit-Sink waehrend der aktuellen Runtime empfangen und in seinem begrenzten Arbeitsspeicherverlauf behalten hat. Das ist kein vollstaendiges oder transaktional garantiertes Audit-Ledger: ein Ereignis kann vor dem Commit veroeffentlicht und spaeter fachlich zurueckgerollt werden. Der Verlauf wird beim Runtime-Reset verworfen und beim Prozessende verloren. Es gibt keine Objekt-Diffs, Suche, Filter oder Export.
+
+Nur ein angemeldeter Security-Administrator darf die Route abrufen. Die Autorisierung erfolgt anhand der gebundenen Bibliotheks-Session, des Admin-Rechts und `hasPermission` auf dem Root-Target. Der HTTP-Handler nutzt `SecurityUseCase` und den Web-Admin-Query-Service; er liest keine Security-Repositories oder Bibliotheks-Adapter direkt. Loopback-Bindung ist zusaetzliche Begrenzung, kein Ersatz fuer Autorisierung.
+
+### `GET /api/v1/audit-events?cursor=…`
+
+Authentifiziert, Session-CSRF ist fuer GET nicht erforderlich. Die feste Seitengroesse betraegt hoechstens 20; ein Limit-Parameter ist nicht vorgesehen. Unbekannte, doppelte oder ungueltige Parameter sowie ungueltige Cursor werden mit `400` abgelehnt. Die Reihenfolge ist `timestamp` absteigend, bei gleichen Zeitstempeln nach einer internen monotonen Empfangssequenz absteigend. Der opaque Cursor bindet Runtime-Generation, Snapshot-Obergrenze und letzte Sortierposition, sodass spaeter eintreffende Events die laufende Seitenfolge nicht verschieben. Interne Sequenz und Cursorinhalt werden nicht als Eventfelder ausgegeben. Ein auf 10.000 Ereignisse begrenzter Ringpuffer verwirft jeweils die aeltesten Events.
+
+`200`:
+```json
+{
+  "items": [
+    { "timestamp": 1790000000000, "principal": "security_admin", "action": "Benutzer erstellen", "target": "Benutzerkonto", "outcome": "Erfolgreich" }
+  ],
+  "nextCursor": "opaque-cursor-or-null"
+}
+```
+
+Die Antwort enthaelt `items` und `nextCursor`; `nextCursor` ist am Ende `null`. Eventfelder `timestamp`, `principal`, `action`, `target` und `outcome` sind lesbare Anzeigen (Zeitstempel numerisch, fehlender Principal als „Nicht angemeldet“); rohe Ziel-IDs oder interne Sequenzen werden nicht ausgegeben. Die History erfasst veroeffentlichte Ereignisse des zusaetzlichen Web-Admin-Audit-Sinks, nicht commit-verifizierte Ledger-Eintraege: Ereignisse koennen vor einem spaeter zurueckgerollten Commit eintreffen. Keine Passwoerter, Tokens, Cookies, CSRF-Werte, Hashes oder Request-Bodies werden aufgenommen oder ausgegeben. Reset verwirft die History zusammen mit der alten Runtime-Generation.
 
 ## Berechtigungsabfragen (WA-7)
 

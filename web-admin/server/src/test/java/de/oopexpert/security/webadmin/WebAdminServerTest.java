@@ -76,6 +76,41 @@ class WebAdminServerTest {
     }
 
     @Test
+    void auditHistoryRequiresAnAdminAndPaginatesPublishedEvents() throws Exception {
+        assertEquals(401, send("GET", "/api/v1/audit-events", null, null).statusCode());
+        loginAndChangePassword();
+        assertEquals(201, send("POST", "/api/v1/groups", "{\"name\":\"Audit fixture\"}", csrf).statusCode());
+
+        HttpResponse<String> events = send("GET", "/api/v1/audit-events", null, null);
+
+        assertEquals(200, events.statusCode(), events.body());
+        assertTrue(events.body().contains("\"items\":"), events.body());
+        assertTrue(events.body().contains("\"nextCursor\":"), events.body());
+        assertTrue(events.body().contains("Gruppe erstellen"), events.body());
+        assertFalse(events.body().contains("\"target\":\"User#"), events.body());
+        assertEquals(400, send("GET", "/api/v1/audit-events?cursor=invalid", null, null).statusCode());
+        assertEquals(400, send("GET", "/api/v1/audit-events?unknown=1", null, null).statusCode());
+    }
+
+    @Test
+    void auditHistoryDeniesAuthenticatedNonAdministrator() throws Exception {
+        loginAndChangePassword();
+        HttpResponse<String> user = send("POST", "/api/v1/users",
+                "{\"username\":\"audit-reader\",\"password\":\"reader-password-123\"}", csrf);
+        assertEquals(201, user.statusCode(), user.body());
+        assertEquals(204, send("POST", "/api/v1/auth/logout", null, csrf).statusCode());
+        csrf = extract(send("GET", "/api/v1/auth/bootstrap", null, null).body(), "csrfToken");
+        HttpResponse<String> login = send("POST", "/api/v1/auth/login",
+                "{\"username\":\"audit-reader\",\"password\":\"reader-password-123\"}", csrf);
+        assertEquals(200, login.statusCode(), login.body());
+
+        HttpResponse<String> response = send("GET", "/api/v1/audit-events", null, null);
+
+        assertEquals(403, response.statusCode(), response.body());
+        assertTrue(response.body().contains("ACCESS_DENIED"), response.body());
+    }
+
+    @Test
     void seedAdminMustChangeInitialPasswordBeforeAnyProtectedAccess() throws Exception {
         HttpResponse<String> login = loginWithPassword("first-password-123");
         assertEquals(200, login.statusCode(), login.body());
@@ -272,8 +307,8 @@ class WebAdminServerTest {
         AtomicReference<String> emittedPassword = new AtomicReference<>();
         server.stop();
         server = new WebAdminServer(0, "first-password-123", false,
-                () -> de.oopexpert.security.bootstrap.SecurityAssembly.create(
-                        new de.oopexpert.security.bootstrap.SecurityConfig("reset-initial-password-123", null)),
+                audit -> de.oopexpert.security.bootstrap.SecurityAssembly.create(
+                        new de.oopexpert.security.bootstrap.SecurityConfig("reset-initial-password-123", null), audit),
                 emittedPassword::set, () -> true);
         server.start();
         origin = "http://127.0.0.1:" + server.port();
@@ -286,6 +321,8 @@ class WebAdminServerTest {
         csrf = extract(login.body(), "csrfToken");
         assertEquals(204, send("POST", "/api/v1/auth/password",
                 "{\"oldPassword\":\"first-password-123\",\"newPassword\":\"changed-before-reset-123\"}", csrf).statusCode());
+        assertEquals(201, send("POST", "/api/v1/groups", "{\"name\":\"Before reset\"}", csrf).statusCode());
+        assertTrue(send("GET", "/api/v1/audit-events", null, null).body().contains("Gruppe erstellen"));
 
         HttpResponse<String> reset = send("POST", "/api/v1/admin/reset", "{\"confirm\":true}", csrf);
         assertEquals(202, reset.statusCode(), reset.body());
@@ -313,6 +350,9 @@ class WebAdminServerTest {
         csrf = extract(resetLogin.body(), "csrfToken");
         assertEquals(204, send("POST", "/api/v1/auth/password",
                 "{\"oldPassword\":\"" + resetPassword + "\",\"newPassword\":\"changed-after-reset-123\"}", csrf).statusCode());
+        HttpResponse<String> resetHistory = send("GET", "/api/v1/audit-events", null, null);
+        assertEquals(200, resetHistory.statusCode(), resetHistory.body());
+        assertFalse(resetHistory.body().contains("Gruppe erstellen"), resetHistory.body());
         HttpResponse<String> resetDemoAuthorities = send("GET",
                 "/api/v1/secured-object-types/demo.document/authorities", null, null);
         assertEquals(200, resetDemoAuthorities.statusCode(), resetDemoAuthorities.body());

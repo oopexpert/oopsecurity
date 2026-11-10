@@ -24,12 +24,13 @@ Primäre Nutzer sind Entwicklerinnen und Entwickler, die `security` evaluieren, 
 - Echte Anmeldung, Sitzungszustände und geschützte Verwaltungsaktionen im Rahmen der vorhandenen Use-Case-Fähigkeiten; Verhalten und Ergebnisse müssen den Bibliotheksregeln entsprechen.
 - InMemory-Implementierung mit flüchtigem Zustand und nachvollziehbarem Start-/Zurücksetzverhalten.
 - Klar erkennbare Einordnung als lokale Demo-/Referenzanwendung, einschließlich Daten- und Integrationsgrenzen.
+- Schreibgeschuetzte, auf 10.000 Ereignisse begrenzte Anzeige des vorhandenen Auditverlaufs der aktuellen Laufzeit fuer angemeldete Security-Administratoren; neueste Ereignisse zuerst und seitenweises Nachladen.
 
 **OUT**
 - Produktiver oder gehosteter Einsatz, Betrieb mit realen Nutzerdaten oder produktiven Zugangsdaten.
 - Dauerhafte Speicherung, PostgreSQL-Betrieb, Backup/Restore oder verteilte Web-Sitzungen.
 - SSO/Identity-Provider, neue HTTP-API der Bibliothek oder Versprechen, dass die Bibliothek selbst HTTP-Authentifizierung bereitstellt.
-- Audit-Such- oder Abfragefunktion: Audit-Abfragen sind nicht Teil der dokumentierten Use-Case-API.
+- Audit-Abfragen ueber die Bibliotheks-API: Audit-Abfragen sind nicht Teil der dokumentierten `SecurityUseCase`-API. Eng begrenzte Ausnahme: Der lokale Web-Admin darf vorhandene Audit-Ereignisse der aktuellen InMemory-Laufzeit fuer angemeldete, administrativ berechtigte Nutzer schreibgeschuetzt anzeigen. Die Ausnahme umfasst weder Suche/Filter noch Vorher-/Nachher-Diffs, dauerhafte Speicherung oder eine vollstaendige Auditplattform.
 - Ersatz, Ausbau oder Zusammenlegung mit dem statischen React-Showcase.
 
 ## Qualitätsziele und Leitplanken
@@ -57,6 +58,7 @@ Primäre Nutzer sind Entwicklerinnen und Entwickler, die `security` evaluieren, 
 - Die Security-Sitzung ist ThreadLocal. Daraus folgt nicht automatisch ein stabiler Browser-/Web-Sitzungskontext bei HTTP-Anfragen.
 - Die Bibliothek erzwingt Authentifizierung und Rechteprüfung, schützt den letzten Administrator und gibt keine Passwort-Hashes über Views zurück.
 - Das React-Showcase ist statisch, simuliert Interaktionen und ist gemäß Projektregeln von echter Verwaltung getrennt zu halten.
+- `AuditEvent` enthaelt Zeitpunkt, Principal, Aktion, Ziel und Ergebnis; es enthaelt keine Vorher-/Nachher-Diffs und der Bibliotheks-Use-Case bietet keine Audit-Abfrage. Die Historienansicht ist daher eine begrenzte Anzeige protokollierter Aktivitaeten der aktuellen Web-Admin-Laufzeit und verspricht weder Vollstaendigkeit noch Rekonstruktion frueherer Zustaende.
 
 **Annahmen**
 - Zweck ist Bibliotheksevaluation und lokale Demonstration, nicht operative Administration.
@@ -69,6 +71,7 @@ Primäre Nutzer sind Entwicklerinnen und Entwickler, die `security` evaluieren, 
 - Flüchtiger Zustand kann bei Prozessende verloren gehen; Nutzer könnten eine erfolgreiche Änderung fälschlich für dauerhaft halten.
 - Eine lokal gedachte Oberfläche könnte versehentlich im Netzwerk erreichbar werden oder mit echten Daten genutzt werden; Reichweite und Demo-Hinweise sind daher entscheidend.
 - Auswahl der tatsächlich zugänglichen Funktionen muss mit den vorhandenen Use-Case-Fähigkeiten und Rechtefiltern konsistent bleiben.
+- Audit-Ereignisse koennen identifizierende Principals und Zielreferenzen enthalten. Die Anzeige bleibt Security-Administratoren vorbehalten; Web-Admin-Retention und fluechtige Laufzeitgrenze muessen klar sein.
 
 **Offene Entscheidungen**
 1. Wie soll die Web-Anwendung den ThreadLocal-Sitzungskontext über HTTP-Anfragen hinweg sicher und korrekt abbilden, ohne verteilte Web-Sitzungen zu versprechen? Diese Entscheidung ist Voraussetzung für den Scope einer echten Web-Anmeldung.
