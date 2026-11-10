@@ -12,6 +12,7 @@ import de.oopexpert.security.domain.model.exception.*;
 import de.oopexpert.security.ports.inbound.SecurityUseCase;
 import de.oopexpert.security.ports.inbound.command.*;
 import de.oopexpert.security.ports.inbound.view.RightView;
+import de.oopexpert.security.ports.outbound.AuditPort;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -28,6 +29,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -53,7 +55,8 @@ public final class WebAdminServer {
     private final List<SecuredObject> catalog = List.of(new DemoObject(1, "demo.document"), new DemoObject(2, "demo.document"), new SecuritySystem());
 
     WebAdminServer(int port, String initialPassword, boolean requireConsole) throws IOException {
-        this(port, initialPassword, requireConsole, null, null, null);
+        this(port, initialPassword, requireConsole,
+                (java.util.function.Supplier<SecurityAssembly>) null, null, null, null);
     }
 
     WebAdminServer(
@@ -63,10 +66,38 @@ public final class WebAdminServer {
             java.util.function.Supplier<SecurityAssembly> resetRuntimeFactory,
             java.util.function.Consumer<String> initialPasswordOutput,
             java.util.function.BooleanSupplier consoleAvailable) throws IOException {
-        SecurityAssembly assembly = createAssembly(initialPassword);
-        runtime = resetRuntimeFactory == null
-                ? new RuntimeCoordinator(assembly, () -> createAssembly(null))
-                : new RuntimeCoordinator(assembly, resetRuntimeFactory, initialPasswordOutput, consoleAvailable);
+        this(port, initialPassword, requireConsole, resetRuntimeFactory, null, initialPasswordOutput, consoleAvailable);
+    }
+
+    WebAdminServer(
+            int port,
+            String initialPassword,
+            boolean requireConsole,
+            Function<AuditPort, SecurityAssembly> resetAssemblyFactory,
+            java.util.function.Consumer<String> initialPasswordOutput,
+            java.util.function.BooleanSupplier consoleAvailable) throws IOException {
+        this(port, initialPassword, requireConsole, null, resetAssemblyFactory, initialPasswordOutput, consoleAvailable);
+    }
+
+    private WebAdminServer(
+            int port,
+            String initialPassword,
+            boolean requireConsole,
+            java.util.function.Supplier<SecurityAssembly> resetRuntimeFactory,
+            Function<AuditPort, SecurityAssembly> resetAssemblyFactory,
+            java.util.function.Consumer<String> initialPasswordOutput,
+            java.util.function.BooleanSupplier consoleAvailable) throws IOException {
+        AuditEventStore auditStore = new AuditEventStore();
+        SecurityAssembly assembly = createAssembly(initialPassword, auditStore);
+        if (resetAssemblyFactory != null) {
+            runtime = new RuntimeCoordinator(new RuntimeCoordinator.RuntimeGeneration(assembly, auditStore),
+                    () -> createGenerationFromFactory(resetAssemblyFactory), initialPasswordOutput, consoleAvailable);
+        } else if (resetRuntimeFactory != null) {
+            runtime = new RuntimeCoordinator(assembly, resetRuntimeFactory, initialPasswordOutput, consoleAvailable);
+        } else {
+            runtime = new RuntimeCoordinator(new RuntimeCoordinator.RuntimeGeneration(assembly, auditStore),
+                    () -> createGeneration(null));
+        }
         String initial = assembly.initialAdminPassword().orElseThrow();
         java.io.Console console = System.console();
         if (requireConsole && console == null) throw new IllegalStateException("Eine lokale Konsole ist fuer die einmalige Ausgabe des Initialpassworts erforderlich.");
@@ -136,12 +167,23 @@ public final class WebAdminServer {
         }
     }
 
-    private SecurityAssembly createAssembly(String initialPassword) {
+    private SecurityAssembly createAssembly(String initialPassword, AuditPort audit) {
         SecurityConfig config = SecurityConfig.defaults().withBusinessObjectResolver(id -> catalog.stream()
                 .filter(object -> object.getId() == id.id() && object.getTypeId().equals(id.typeId()))
                 .map(object -> (SecuredObject) object).findFirst());
         if (initialPassword != null) config = config.withInitialAdminPassword(initialPassword);
-        return SecurityAssembly.create(config);
+        // The extra sink observes published events; it is not a commit-verified ledger.
+        return SecurityAssembly.create(config, audit);
+    }
+
+    private RuntimeCoordinator.RuntimeGeneration createGeneration(String initialPassword) {
+        AuditEventStore auditStore = new AuditEventStore();
+        return new RuntimeCoordinator.RuntimeGeneration(createAssembly(initialPassword, auditStore), auditStore);
+    }
+
+    private RuntimeCoordinator.RuntimeGeneration createGenerationFromFactory(Function<AuditPort, SecurityAssembly> factory) {
+        AuditEventStore auditStore = new AuditEventStore();
+        return new RuntimeCoordinator.RuntimeGeneration(factory.apply(auditStore), auditStore);
     }
 
     /**
@@ -426,6 +468,7 @@ public final class WebAdminServer {
             else throw notFound();
         }
         else if (parts.length == 6 && parts[1].equals("groups") && parts[3].equals("members")) { var group = new GroupId(id(parts[2])); var member = subject(parts[4], id(parts[5])); if (method.equals("PUT")) useCase.addMember(new AddMemberCommand(group, member)); else if (method.equals("DELETE")) useCase.removeMember(new RemoveMemberCommand(group, member)); else throw notFound(); status = 204; }
+        else if (path.equals("/audit-events") && method.equals("GET")) result = auditEvents(exchange, lease);
         else if (path.equals("/rights") && method.equals("GET")) result = useCase.getRights();
         else if (path.equals("/rights") && method.equals("POST")) { result = useCase.createRight(new CreateRightCommand(string(body, "name"))); status = 201; }
         else if (parts.length == 3 && parts[1].equals("rights")) { var id = new RightId(id(parts[2])); if (method.equals("GET")) result = useCase.getRight(id).orElseThrow(() -> notFound()); else if (method.equals("PATCH")) result = useCase.renameRight(new RenameRightCommand(id, string(body, "name"))); else if (method.equals("DELETE")) { useCase.deleteRight(new DeleteRightCommand(id)); status = 204; } else throw notFound(); }
@@ -455,6 +498,31 @@ public final class WebAdminServer {
         else throw new WebException(404, "NOT_FOUND", "Nicht gefunden.");
         if (result == null && status != 204) throw notFound();
         if (status == 204) respond(exchange, status, "application/json", ""); else json(exchange, status, result);
+    }
+
+    private AuditQueryService.AuditPage auditEvents(HttpExchange exchange, RuntimeCoordinator.Lease lease) {
+        var login = lease.useCase.currentLogin()
+                .orElseThrow(() -> new WebException(401, "NOT_AUTHENTICATED", "Bitte melden Sie sich an."));
+        RightView admin = lease.useCase.getRights().stream()
+                .filter(right -> right.name().equals(SecurityDefaults.ADMIN_RIGHT_NAME))
+                .findFirst().orElseThrow(() -> new WebException(403, "ACCESS_DENIED", "Zugriff verweigert."));
+        if (!lease.useCase.hasPermission(SubjectId.of(login.userId()), admin.authorityId(), lease.assembly.rootTarget()))
+            throw new WebException(403, "ACCESS_DENIED", "Zugriff verweigert.");
+        Map<String, String> query = auditQuery(exchange);
+        return lease.auditQueryService.page(query.get("cursor"));
+    }
+
+    private Map<String, String> auditQuery(HttpExchange exchange) {
+        String raw = exchange.getRequestURI().getRawQuery();
+        if (raw == null || raw.isEmpty()) return Map.of();
+        String[] parts = raw.split("&", -1);
+        if (parts.length != 1 || !parts[0].startsWith("cursor="))
+            throw new WebException(400, "VALIDATION_FAILED", "Ungueltige Abfrage.");
+        try {
+            return Map.of("cursor", java.net.URLDecoder.decode(parts[0].substring("cursor=".length()), StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException exception) {
+            throw new WebException(400, "VALIDATION_FAILED", "Ungueltige Abfrage.");
+        }
     }
 
     private Set<String> fieldsFor(String path, String method) {

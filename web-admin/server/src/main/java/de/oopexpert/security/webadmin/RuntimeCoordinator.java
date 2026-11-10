@@ -16,6 +16,8 @@ final class RuntimeCoordinator {
     private volatile boolean pending;
     private SecurityAssembly assembly;
     private final Supplier<SecurityAssembly> runtimeFactory;
+    private AuditEventStore auditStore;
+    private final Supplier<RuntimeGeneration> generationFactory;
     private final Consumer<String> initialPasswordOutput;
     private final BooleanSupplier consoleAvailable;
 
@@ -38,6 +40,25 @@ final class RuntimeCoordinator {
             BooleanSupplier consoleAvailable) {
         this.assembly = assembly;
         this.runtimeFactory = runtimeFactory;
+        this.auditStore = new AuditEventStore();
+        this.generationFactory = () -> new RuntimeGeneration(this.runtimeFactory.get(), new AuditEventStore());
+        this.initialPasswordOutput = initialPasswordOutput;
+        this.consoleAvailable = consoleAvailable;
+    }
+
+    RuntimeCoordinator(RuntimeGeneration generation, Supplier<RuntimeGeneration> generationFactory) {
+        this(generation, generationFactory, RuntimeCoordinator::writeInitialPassword, () -> System.console() != null);
+    }
+
+    RuntimeCoordinator(
+            RuntimeGeneration generation,
+            Supplier<RuntimeGeneration> generationFactory,
+            Consumer<String> initialPasswordOutput,
+            BooleanSupplier consoleAvailable) {
+        this.assembly = generation.assembly();
+        this.auditStore = generation.auditStore();
+        this.generationFactory = generationFactory;
+        this.runtimeFactory = () -> this.generationFactory.get().assembly();
         this.initialPasswordOutput = initialPasswordOutput;
         this.consoleAvailable = consoleAvailable;
     }
@@ -46,7 +67,7 @@ final class RuntimeCoordinator {
         if (pending) throw new WebException(503, "RESET_PENDING", "Der Zustand wird neu gestartet.");
         lifecycle.readLock().lock();
         if (pending) { lifecycle.readLock().unlock(); throw new WebException(503, "RESET_PENDING", "Der Zustand wird neu gestartet."); }
-        return new Lease(assembly, lifecycle);
+        return new Lease(assembly, auditStore, lifecycle);
     }
 
     Lease acquireForReset() {
@@ -56,7 +77,7 @@ final class RuntimeCoordinator {
             lifecycle.readLock().unlock();
             throw resetAlreadyPending();
         }
-        return new Lease(assembly, lifecycle);
+        return new Lease(assembly, auditStore, lifecycle);
     }
 
     void ensureResetNotPending() {
@@ -77,9 +98,12 @@ final class RuntimeCoordinator {
         lifecycle.writeLock().lock();
         try {
             SecurityAssembly fresh;
+            AuditEventStore freshAuditStore;
             String password;
             try {
-                fresh = runtimeFactory.get();
+                RuntimeGeneration generation = generationFactory.get();
+                fresh = generation.assembly();
+                freshAuditStore = generation.auditStore();
                 if (!consoleAvailable.getAsBoolean()) throw new IllegalStateException("Console unavailable");
                 password = fresh.initialAdminPassword().orElseThrow();
             } catch (RuntimeException exception) {
@@ -95,6 +119,7 @@ final class RuntimeCoordinator {
             }
             beforePublish.run();
             assembly = fresh;
+            auditStore = freshAuditStore;
             pending = false;
             return "COMPLETED";
         } finally {
@@ -115,13 +140,17 @@ final class RuntimeCoordinator {
         if (writer.checkError()) throw new IllegalStateException("Console output failed");
     }
 
+    record RuntimeGeneration(SecurityAssembly assembly, AuditEventStore auditStore) { }
+
     static final class Lease implements AutoCloseable {
         final SecurityAssembly assembly;
         final SecurityUseCase useCase;
         final SessionTokenPort tokens;
+        final AuditQueryService auditQueryService;
         private final ReentrantReadWriteLock lifecycle;
-        private Lease(SecurityAssembly assembly, ReentrantReadWriteLock lifecycle) {
+        private Lease(SecurityAssembly assembly, AuditEventStore auditStore, ReentrantReadWriteLock lifecycle) {
             this.assembly = assembly;
+            this.auditQueryService = new AuditQueryService(auditStore);
             this.useCase = assembly.useCase();
             this.tokens = assembly.sessionTokens().orElseThrow();
             this.lifecycle = lifecycle;
