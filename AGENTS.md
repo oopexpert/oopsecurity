@@ -25,6 +25,7 @@
 - `release-please-config.json` und `.release-please-manifest.json` liegen im Monorepo-Root. Komponenten-Tags verwenden Praefixe (`security-v...`, `web-admin-v...`). Die Startversion des Web-Admin-Servers ist `0.1.0`; ein Release-ZIP wird aus `web-admin/server` mit dem Frontend-Build gepackt.
 - Den bestehenden Tag und das Release `v1.0.0` weder umbenennen noch loeschen; `security-v1.0.0` bleibt Alias auf denselben Commit.
 - Der einmalige Workflow `Publish Existing Security Package` wurde mit `v1.0.0` ausgefuehrt; nicht erneut ohne ausdrueckliche Freigabe starten.
-- Der temporaere `bootstrap-sha` im Release-Please-Config ist der bisherige `main`-Commit vor der neuen Feature-/Strukturarbeit; nach der ersten erfolgreich gemergten Release-PR entfernen.
+- Der temporaere `bootstrap-sha` im Release-Please-Config ist der bisherige `main`-Commit vor der neuen Feature-/Strukturarbeit; erst entfernen, wenn jede Komponente ohne eigenen Release-Tag (aktuell `web-admin`) ihren ersten Release hat, da er deren Commit-Auswertung begrenzt. `security` ist mit `security-v1.1.0` abgeloest.
+- Release-Please-Releases sind Drafts: `gh api repos/.../releases/tags/<tag>` liefert Drafts nicht (HTTP 404). Veroeffentlichen mit `gh release edit <tag> --draft=false [--latest|--latest=false]`.
 - Release-Please erstellt Komponenten-Releases mit `GITHUB_TOKEN`; die Releaspipelines werden deshalb direkt als Folgejobs ausgefuehrt und verlassen sich nicht auf durch den Token ausgeloeste Tag-Push-Workflows.
 - `.workflow/` ist lokal ignoriert; versionierte Workflow-Dokumente liegen in `security/docs/workflow/`.

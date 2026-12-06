@@ -64,8 +64,7 @@ jobs:
         working-directory: security
         run: |
           gh release upload "$RELEASE_TAG" target/*.jar --clobber
-          release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq .id)"
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -F draft=false -F make_latest=true
+          gh release edit "$RELEASE_TAG" --draft=false --latest
 
   publish-web-admin:
     needs: release-please
@@ -123,5 +122,4 @@ jobs:
           RELEASE_VERSION: ${{ needs.release-please.outputs.web_admin_version }}
         run: |
           gh release upload "$RELEASE_TAG" "target/web-admin-demo-${RELEASE_VERSION}.zip" --clobber
-          release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq .id)"
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -F draft=false -F make_latest=false
+          gh release edit "$RELEASE_TAG" --draft=false --latest=false
