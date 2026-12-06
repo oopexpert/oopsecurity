@@ -83,7 +83,7 @@ class PostgresRestoreRehearsalTest {
             runPostgresTool("pg_restore", "--no-owner", "--no-acl", "--exit-on-error",
                     "--username=" + JDBC_USER, "--dbname=" + restoreDatabase, containerBackup);
 
-            assertEquals(5, readSchemaVersion(restoreDatabase));
+            assertEquals(6, readSchemaVersion(restoreDatabase));
             assertTrue(countRows(restoreDatabase, "sec_audit_events", null) > 0);
             assertEquals(1, countRows(restoreDatabase, "sec_users", "id = 2"));
             assertEquals(1, countRows(restoreDatabase, "sec_permissions", "subject_type = 'USER' AND subject_id = 2"));

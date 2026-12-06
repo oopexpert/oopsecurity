@@ -7,6 +7,7 @@ import static de.oopexpert.security.testsupport.TestFixtures.role;
 import static de.oopexpert.security.testsupport.TestFixtures.target;
 import static de.oopexpert.security.testsupport.TestFixtures.user;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -20,9 +21,13 @@ import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.exception.PrivilegeEscalationException;
 import de.oopexpert.security.domain.model.exception.SystemObjectProtectedException;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
+import de.oopexpert.security.domain.model.ids.RoleId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -89,6 +94,41 @@ class SecurityAccessPolicyTest {
         assertFalse(policy().isPermitted(user(1, "alice"), SecurityAction.USER_READ, ROOT, List.of(), List.of()));
     }
 
+    @Test
+    void permittedTargetsIncludesExactTargetsForDirectAndInheritedSubjectsAndRights() {
+        User maria = user(1, "maria");
+        User other = user(2, "other");
+        Group managers = group(1, "managers");
+        managers.addMember(maria);
+        Right read = actionRight(1, SecurityAction.PERMISSION_READ);
+        Role reader = role(1, "Reader");
+        reader.addRight(read);
+        SecuredObjectId clientOne = target(5);
+        SecuredObjectId clientTwo = target(6);
+        List<Permission> permissions = List.of(
+                permission(1, managers, reader, clientOne),
+                permission(2, maria, read, clientTwo),
+                permission(3, other, reader, target(7)),
+                permission(4, maria, right(2, "OTHER"), target(8)));
+
+        assertEquals(Set.of(clientOne, clientTwo), policy().permittedTargets(
+                maria, SecurityAction.PERMISSION_READ, permissions, List.of(managers)));
+    }
+
+    @Test
+    void permittedTargetsIgnoresDeletedAuthorities() {
+        User maria = user(1, "maria");
+        Right read = actionRight(1, SecurityAction.PERMISSION_READ);
+        Role deletedReader = role(1, "DeletedReader");
+        deletedReader.addRight(read);
+        deletedReader.markDeleted();
+        SecuredObjectId client = target(5);
+
+        assertEquals(Set.of(), policy().permittedTargets(
+                maria, SecurityAction.PERMISSION_READ,
+                List.of(permission(1, maria, deletedReader, client)), List.of()));
+    }
+
     // ---- Eskalation: Rechte ----
 
     @Test
@@ -117,6 +157,170 @@ class SecurityAccessPolicyTest {
         assertDoesNotThrow(() -> policy.assertNoEscalation(carol, owned, target(5), ROOT, permissions, List.of()));
         assertThrows(PrivilegeEscalationException.class,
                 () -> policy.assertNoEscalation(carol, foreign, target(5), ROOT, permissions, List.of()));
+    }
+
+    @Test
+    void grantCeilingAllowsExactAuthorityAndRejectsRoleThatMerelyContainsIt() {
+        User maria = user(1, "maria");
+        Right grantRight = actionRight(1, SecurityAction.PERMISSION_GRANT);
+        Right inspect = right(2, "INSPECT");
+        Role manager = role(1, "Manager");
+        manager.addRight(grantRight);
+        Role inspector = role(2, "Inspector");
+        Role senior = role(3, "Senior");
+        senior.addRight(inspector);
+        SecuredObjectId client = target(5);
+        List<Permission> permissions = List.of(permission(1, maria, manager, client));
+        Map<RoleId, Set<AuthorityId>> ceiling = Map.of(
+                new RoleId(manager.getId()), Set.of(inspector.getAuthorityId()));
+        SecurityAccessPolicy policy = policy();
+
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                inspector, client, ROOT, ceiling, permissions, List.of()));
+        assertThrows(PrivilegeEscalationException.class, () -> policy.assertWithinGrantCeiling(
+                maria, SecurityAction.PERMISSION_GRANT, senior, client, ROOT, ceiling, permissions, List.of()));
+        assertThrows(PrivilegeEscalationException.class, () -> policy.assertWithinGrantCeiling(
+                maria, SecurityAction.PERMISSION_GRANT, inspect, client, ROOT, ceiling, permissions, List.of()));
+    }
+
+    @Test
+    void grantCeilingUsesTransitiveHoldersAndUnionAcrossRolesAndGroups() {
+        User maria = user(1, "maria");
+        Group team = group(1, "team");
+        team.addMember(maria);
+        Right grantRight = actionRight(1, SecurityAction.PERMISSION_GRANT);
+        Right auditorRight = right(2, "AUDIT");
+        Role inner = role(1, "Inner");
+        inner.addRight(grantRight);
+        Role manager = role(2, "Manager");
+        manager.addRight(inner);
+        Role auditor = role(3, "Auditor");
+        auditor.addRight(grantRight);
+        List<Permission> permissions = List.of(
+                permission(1, team, manager, target(5)), permission(2, maria, auditor, target(5)));
+        Map<RoleId, Set<AuthorityId>> ceiling = Map.of(
+                new RoleId(inner.getId()), Set.of(right(3, "INSPECT").getAuthorityId()),
+                new RoleId(manager.getId()), Set.of(right(3, "INSPECT").getAuthorityId()),
+                new RoleId(auditor.getId()), Set.of(auditorRight.getAuthorityId()));
+        SecurityAccessPolicy policy = policy();
+
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                auditorRight, target(5), ROOT, ceiling, permissions, List.of(team)));
+        assertThrows(PrivilegeEscalationException.class, () -> policy.assertWithinGrantCeiling(
+                maria, SecurityAction.PERMISSION_GRANT, right(4, "MANAGER_ONLY"), target(5), ROOT,
+                ceiling, permissions, List.of(team)));
+    }
+
+    @Test
+    void grantCeilingDistinguishesUnconfiguredEmptyAndDirectRights() {
+        User maria = user(1, "maria");
+        Right grantRight = actionRight(1, SecurityAction.PERMISSION_GRANT);
+        Right requested = right(2, "INSPECT");
+        Role manager = role(1, "Manager");
+        manager.addRight(grantRight);
+        List<Permission> rolePermissions = List.of(permission(1, maria, manager, target(5)));
+        SecurityAccessPolicy policy = policy();
+
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                requested, target(5), ROOT, Map.of(), rolePermissions, List.of()));
+        assertThrows(PrivilegeEscalationException.class, () -> policy.assertWithinGrantCeiling(
+                maria, SecurityAction.PERMISSION_GRANT, requested, target(5), ROOT,
+                Map.of(new RoleId(manager.getId()), Set.of()), rolePermissions, List.of()));
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                requested, target(5), ROOT, Map.of(new RoleId(manager.getId()), Set.of()),
+                List.of(permission(2, maria, grantRight, target(5))), List.of()));
+
+        Role viewer = role(2, "Viewer");
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                requested, target(5), ROOT, Map.of(new RoleId(viewer.getId()), Set.of()),
+                List.of(permission(3, maria, grantRight, target(5))), List.of()));
+    }
+
+    @Test
+    void unconfiguredNestedGrantAndRevokeHolderLiftsConfiguredManagerCeiling() {
+        User maria = user(1, "maria");
+        Right grantRight = actionRight(1, SecurityAction.PERMISSION_GRANT);
+        Right revokeRight = actionRight(2, SecurityAction.PERMISSION_REVOKE);
+        Role inspector = role(3, "Inspector");
+        Role nestedHolder = role(4, "NestedHolder");
+        nestedHolder.addRight(grantRight);
+        nestedHolder.addRight(revokeRight);
+        Role manager = role(5, "Manager");
+        manager.addRight(nestedHolder);
+        List<Permission> permissions = List.of(permission(1, maria, manager, target(5)));
+        Map<RoleId, Set<AuthorityId>> ceiling = Map.of(
+                new RoleId(manager.getId()), Set.of(inspector.getAuthorityId()));
+
+        assertDoesNotThrow(() -> policy().assertWithinGrantCeiling(
+                maria, SecurityAction.PERMISSION_GRANT, manager, target(5), ROOT,
+                ceiling, permissions, List.of()));
+    }
+
+    @Test
+    void grantCeilingExemptsAdministratorAndRootRightAndIgnoresIrrelevantOrDeletedHolders() {
+        User maria = user(1, "maria");
+        Right grantRight = actionRight(1, SecurityAction.PERMISSION_GRANT);
+        Right revokeRight = actionRight(2, SecurityAction.PERMISSION_REVOKE);
+        Right adminRight = right(3, SecurityDefaults.ADMIN_RIGHT_NAME);
+        Role manager = role(1, "Manager");
+        manager.addRight(grantRight);
+        Role viewer = role(2, "Viewer");
+        viewer.markDeleted();
+        viewer.addRight(grantRight);
+        Role admin = role(3, SecurityDefaults.ADMIN_ROLE_NAME);
+        admin.addRight(adminRight);
+        List<Permission> targetPermissions = List.of(
+                permission(1, maria, manager, target(5)), permission(2, maria, viewer, target(5)));
+        Map<RoleId, Set<AuthorityId>> emptyCeiling = Map.of(
+                new RoleId(manager.getId()), Set.of(), new RoleId(viewer.getId()), Set.of());
+        SecurityAccessPolicy policy = policy();
+
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                right(4, "INSPECT"), target(5), ROOT, emptyCeiling,
+                List.of(permission(3, maria, revokeRight, target(5))), List.of()));
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                right(4, "INSPECT"), target(5), ROOT, emptyCeiling,
+                List.of(permission(4, maria, manager, ROOT)), List.of()));
+        assertDoesNotThrow(() -> policy.assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT,
+                right(4, "INSPECT"), target(5), ROOT, emptyCeiling,
+                List.of(permission(5, maria, admin, ROOT)), List.of()));
+        assertThrows(PrivilegeEscalationException.class, () -> policy.assertWithinGrantCeiling(
+                maria, SecurityAction.PERMISSION_GRANT, right(4, "INSPECT"), target(5), ROOT,
+                emptyCeiling, targetPermissions, List.of()));
+    }
+
+    @Test
+    void grantCeilingAppliesToRevokeAndUsesExactTarget() {
+        User maria = user(1, "maria");
+        Right revokeRight = actionRight(1, SecurityAction.PERMISSION_REVOKE);
+        Right revokeAuthority = right(2, "INSPECT");
+        Role manager = role(1, "Manager");
+        manager.addRight(revokeRight);
+        List<Permission> permissions = List.of(permission(1, maria, manager, target(5)));
+        Map<RoleId, Set<AuthorityId>> ceiling = Map.of(
+                new RoleId(manager.getId()), Set.of(revokeAuthority.getAuthorityId()));
+
+        assertDoesNotThrow(() -> policy().assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_REVOKE,
+                revokeAuthority, target(5), ROOT, ceiling, permissions, List.of()));
+        assertDoesNotThrow(() -> policy().assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_REVOKE,
+                revokeAuthority, target(6), ROOT, ceiling, permissions, List.of()));
+    }
+
+    @Test
+    void grantCeilingFailureUsesDedicatedGermanPrivilegeEscalationMessage() {
+        User maria = user(1, "maria");
+        Right grantRight = actionRight(1, SecurityAction.PERMISSION_GRANT);
+        Right managerRight = right(2, "MANAGER");
+        Role manager = role(1, "Manager");
+        manager.addRight(grantRight);
+
+        PrivilegeEscalationException failure = assertThrows(PrivilegeEscalationException.class,
+                () -> policy().assertWithinGrantCeiling(maria, SecurityAction.PERMISSION_GRANT, managerRight,
+                        target(5), ROOT, Map.of(new RoleId(manager.getId()), Set.of()),
+                        List.of(permission(1, maria, manager, target(5))), List.of()));
+
+        assertEquals("Die Autoritaet 'MANAGER' liegt ausserhalb der konfigurierten Vergabegrenze.",
+                failure.getMessage());
     }
 
     @Test

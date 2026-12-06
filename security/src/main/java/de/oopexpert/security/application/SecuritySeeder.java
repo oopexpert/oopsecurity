@@ -8,6 +8,7 @@ import de.oopexpert.security.domain.model.SecurityAction;
 import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.SecurityRights;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
@@ -17,8 +18,9 @@ import de.oopexpert.security.ports.outbound.RightRepositoryPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
 import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 
-import java.util.Objects;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -89,7 +91,12 @@ public final class SecuritySeeder {
             changed |= addIfMissing(admin, ensureRight(action.rightName()));
         }
         saveIf(admin, changed);
-        allowedAuthorities.setAllowedAuthorities(rootTarget.typeId(), Set.of(admin.getAuthorityId()));
+        Set<AuthorityId> rootAuthorities = allowedAuthorities.findAllowedAuthorities(rootTarget.typeId());
+        if (!rootAuthorities.contains(admin.getAuthorityId())) {
+            Set<AuthorityId> mergedRootAuthorities = new LinkedHashSet<>(rootAuthorities);
+            mergedRootAuthorities.add(admin.getAuthorityId());
+            allowedAuthorities.setAllowedAuthorities(rootTarget.typeId(), mergedRootAuthorities);
+        }
 
         boolean[] created = {false};
         User adminUser = userRepository.findUserByUsername(SecurityDefaults.ADMIN_USERNAME)

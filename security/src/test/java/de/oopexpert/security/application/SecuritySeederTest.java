@@ -25,6 +25,8 @@ import de.oopexpert.security.domain.model.SecurityAction;
 import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.SecurityRights;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
+import de.oopexpert.security.domain.model.ids.AuthorityType;
 import de.oopexpert.security.domain.model.ids.GroupId;
 import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.RightId;
@@ -42,6 +44,7 @@ import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -115,18 +118,64 @@ class SecuritySeederTest {
         assertEquals(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME), permission.getAuthority());
         assertEquals(ROOT, permission.getTarget());
         assertEquals(Set.of(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME).getAuthorityId()),
-                h.allowedAuthorities);
+                h.allowedAuthoritiesByType.get(ROOT.typeId()));
     }
 
     @Test
-    void bootstrapAllowsOnlyTheExactAdministratorRoleOnRootType() {
+    void bootstrapAddsAdministratorRoleToRootTypeWithoutOtherSeededAuthorities() {
         SeederHarness h = new SeederHarness();
 
         h.seeder.seed(ROOT, "initial-password");
 
         assertEquals(Set.of(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME).getAuthorityId()),
-                h.allowedAuthorities);
-        assertFalse(h.allowedAuthorities.contains(h.rightsByName.get(SecurityDefaults.ADMIN_RIGHT_NAME).getAuthorityId()));
+                h.allowedAuthoritiesByType.get(ROOT.typeId()));
+        assertFalse(h.allowedAuthoritiesByType.get(ROOT.typeId())
+                .contains(h.rightsByName.get(SecurityDefaults.ADMIN_RIGHT_NAME).getAuthorityId()));
+    }
+
+    @Test
+    void preservesExistingRootAuthoritiesAndAddsAdministratorWhenMissing() {
+        SeederHarness h = new SeederHarness();
+        AuthorityId existing = new AuthorityId(AuthorityType.ROLE, 77);
+        h.setAllowedAuthorities(ROOT.typeId(), Set.of(existing));
+
+        h.seeder.seed(ROOT, "initial-password");
+
+        assertEquals(Set.of(existing, h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME).getAuthorityId()),
+                h.allowedAuthoritiesByType.get(ROOT.typeId()));
+    }
+
+    @Test
+    void doesNotWriteRootAuthoritiesWhenAdministratorIsAlreadyAllowed() {
+        SeederHarness h = new SeederHarness();
+        h.seeder.seed(ROOT, "initial-password");
+        Set<AuthorityId> configured = new LinkedHashSet<>(h.allowedAuthoritiesByType.get(ROOT.typeId()));
+        configured.add(new AuthorityId(AuthorityType.ROLE, 77));
+        h.setAllowedAuthorities(ROOT.typeId(), configured);
+        int writesBeforeReseed = h.allowedAuthorityWrites;
+
+        h.seeder.seed(ROOT, null);
+        h.seeder.seed(ROOT, null);
+
+        assertEquals(configured, h.allowedAuthoritiesByType.get(ROOT.typeId()));
+        assertEquals(writesBeforeReseed, h.allowedAuthorityWrites);
+    }
+
+    @Test
+    void keepsOtherTypeAllowancesAndDoesNotRestoreRemovedRootAuthorities() {
+        SeederHarness h = new SeederHarness();
+        AuthorityId existing = new AuthorityId(AuthorityType.ROLE, 77);
+        h.setAllowedAuthorities("example.Client", Set.of(existing));
+        h.setAllowedAuthorities(ROOT.typeId(), Set.of(existing));
+
+        h.seeder.seed(ROOT, "initial-password");
+        h.setAllowedAuthorities(ROOT.typeId(),
+                Set.of(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME).getAuthorityId()));
+        h.seeder.seed(ROOT, null);
+
+        assertEquals(Set.of(existing), h.allowedAuthoritiesByType.get("example.Client"));
+        assertEquals(Set.of(h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME).getAuthorityId()),
+                h.allowedAuthoritiesByType.get(ROOT.typeId()));
     }
 
     @Test
@@ -155,6 +204,22 @@ class SecuritySeederTest {
         h.seeder.seed(ROOT, null);
 
         assertTrue(contains(admin, SecurityAction.GROUP_DELETE.rightName()));
+    }
+
+    @Test
+    void restoresNewGrantableAuthorityActionsOnExistingAdministratorRole() {
+        SeederHarness h = new SeederHarness();
+        h.seeder.seed(ROOT, "initial-password");
+        Role admin = h.rolesByName.get(SecurityDefaults.ADMIN_ROLE_NAME);
+        admin.removeRight(h.rightsByName.get(SecurityAction.GRANTABLE_AUTHORITIES_READ.rightName()));
+        admin.removeRight(h.rightsByName.get(SecurityAction.GRANTABLE_AUTHORITIES_SET.rightName()));
+        admin.removeRight(h.rightsByName.get(SecurityAction.GRANTABLE_AUTHORITIES_CLEAR.rightName()));
+
+        h.seeder.seed(ROOT, null);
+
+        assertTrue(contains(admin, SecurityAction.GRANTABLE_AUTHORITIES_READ.rightName()));
+        assertTrue(contains(admin, SecurityAction.GRANTABLE_AUTHORITIES_SET.rightName()));
+        assertTrue(contains(admin, SecurityAction.GRANTABLE_AUTHORITIES_CLEAR.rightName()));
     }
 
     @Test
@@ -277,7 +342,8 @@ class SecuritySeederTest {
         final Map<String, Role> rolesByName = new HashMap<>();
         final Map<String, User> usersByName = new HashMap<>();
         final List<Permission> savedPermissions = new ArrayList<>();
-        final Set<de.oopexpert.security.domain.model.ids.AuthorityId> allowedAuthorities = new HashSet<>();
+        final Map<String, Set<AuthorityId>> allowedAuthoritiesByType = new HashMap<>();
+        int allowedAuthorityWrites;
         final SecuritySeeder seeder;
 
         SeederHarness() {
@@ -364,15 +430,23 @@ class SecuritySeederTest {
                 }
             };
             AllowedAuthoritiesPort allowedPort = mock(AllowedAuthoritiesPort.class);
-            when(allowedPort.findAllowedAuthorities(any())).thenReturn(Set.of());
+            when(allowedPort.findAllowedAuthorities(any())).thenAnswer(call -> {
+                String typeId = call.getArgument(0);
+                return Set.copyOf(allowedAuthoritiesByType.getOrDefault(typeId, Set.of()));
+            });
             doAnswer(call -> {
+                String typeId = call.getArgument(0);
                 @SuppressWarnings("unchecked")
-                Set<de.oopexpert.security.domain.model.ids.AuthorityId> authorities = call.getArgument(1);
-                allowedAuthorities.clear();
-                allowedAuthorities.addAll(authorities);
+                Set<AuthorityId> authorities = call.getArgument(1);
+                allowedAuthoritiesByType.put(typeId, Set.copyOf(authorities));
+                allowedAuthorityWrites++;
                 return null;
             }).when(allowedPort).setAllowedAuthorities(any(), any());
             this.seeder = new SecuritySeeder(users, rights, permissions, hasher, ids, unitOfWork, allowedPort);
+        }
+
+        void setAllowedAuthorities(String typeId, Set<AuthorityId> authorities) {
+            allowedAuthoritiesByType.put(typeId, Set.copyOf(authorities));
         }
     }
 }

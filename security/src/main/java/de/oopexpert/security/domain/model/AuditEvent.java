@@ -5,7 +5,12 @@ public record AuditEvent(
         String principal,
         String action,
         String target,
-        Outcome outcome) {
+        Outcome outcome,
+        String details) {
+
+    public AuditEvent(long timestamp, String principal, String action, String target, Outcome outcome) {
+        this(timestamp, principal, action, target, outcome, "");
+    }
 
     public enum Outcome {
         ALLOWED,
@@ -21,5 +26,6 @@ public record AuditEvent(
         if (outcome == null) {
             throw new IllegalArgumentException("outcome must not be null");
         }
+        details = details == null ? "" : details;
     }
 }

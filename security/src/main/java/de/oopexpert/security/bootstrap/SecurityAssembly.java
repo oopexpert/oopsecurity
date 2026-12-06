@@ -3,6 +3,7 @@ package de.oopexpert.security.bootstrap;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryIdGenerator;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryPermissionRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryAllowedAuthorities;
+import de.oopexpert.security.adapters.outbound.inmemory.InMemoryGrantableAuthorities;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemoryRightRepository;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecuredObjectRegistry;
 import de.oopexpert.security.adapters.outbound.inmemory.InMemorySecurityDatabase;
@@ -36,6 +37,7 @@ import de.oopexpert.security.domain.service.UserValidation;
 import de.oopexpert.security.ports.inbound.SecurityUseCase;
 import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
+import de.oopexpert.security.ports.outbound.GrantableAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.PasswordHasherPort;
 import de.oopexpert.security.ports.outbound.BusinessObjectResolverPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
@@ -94,6 +96,7 @@ public final class SecurityAssembly {
         RightRepositoryPort rightRepository;
         PermissionRepositoryPort permissionRepository;
         AllowedAuthoritiesPort allowedAuthorities;
+        GrantableAuthoritiesPort grantableAuthorities;
         SecuredObjectResolverPort securedObjectResolver;
         IdGeneratorPort idGenerator;
         UnitOfWorkPort unitOfWork;
@@ -109,6 +112,7 @@ public final class SecurityAssembly {
             InMemoryRightRepository inMemoryRights = new InMemoryRightRepository(database);
             InMemoryPermissionRepository inMemoryPermissions = new InMemoryPermissionRepository(database);
             allowedAuthorities = new InMemoryAllowedAuthorities(database);
+            grantableAuthorities = new InMemoryGrantableAuthorities(database);
             InMemorySecuredObjectRegistry internalRegistry = new InMemorySecuredObjectRegistry();
             userRepository = inMemoryUsers;
             rightRepository = inMemoryRights;
@@ -126,6 +130,7 @@ public final class SecurityAssembly {
         } else {
             postgresStore = new PostgresSecurityStore(dataSource, businessObjectResolver, session);
             allowedAuthorities = postgresStore;
+            grantableAuthorities = postgresStore;
             sessionTokens = postgresStore;
             userRepository = postgresStore;
             rightRepository = postgresStore;
@@ -175,6 +180,7 @@ public final class SecurityAssembly {
                 rightRepository,
                 permissionRepository,
                 allowedAuthorities,
+                grantableAuthorities,
                 securedObjectResolver,
                 passwordHasher,
                 idGenerator,

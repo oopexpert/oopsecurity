@@ -12,7 +12,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -30,6 +33,8 @@ import de.oopexpert.security.domain.model.SecurityAction;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.exception.AccessDeniedException;
 import de.oopexpert.security.domain.model.exception.LastAdminRightRevokeException;
+import de.oopexpert.security.domain.model.exception.NotAuthenticatedException;
+import de.oopexpert.security.domain.model.exception.PasswordChangeRequiredException;
 import de.oopexpert.security.domain.model.exception.PrivilegeEscalationException;
 import de.oopexpert.security.domain.model.exception.SystemObjectProtectedException;
 import de.oopexpert.security.domain.model.ids.AuthorityId;
@@ -37,6 +42,7 @@ import de.oopexpert.security.domain.model.ids.GroupId;
 import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.RightId;
 import de.oopexpert.security.domain.model.ids.RoleId;
+import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
 import de.oopexpert.security.ports.inbound.command.AddMemberCommand;
@@ -49,6 +55,8 @@ import de.oopexpert.security.ports.inbound.command.DeleteRoleCommand;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
 import de.oopexpert.security.ports.inbound.command.DeleteGroupCommand;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
+import de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand;
+import de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveMemberCommand;
 import de.oopexpert.security.ports.inbound.command.RemoveRightFromRoleCommand;
 import de.oopexpert.security.ports.inbound.command.RenameRightCommand;
@@ -64,8 +72,10 @@ import de.oopexpert.security.ports.inbound.view.UserView;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 /**
  * Prueft, dass der Service die Selbstabsicherung korrekt einsetzt: jede Aktion fragt den Guard,
@@ -334,14 +344,392 @@ class SecurityApplicationServiceAccessTest {
         verifyNoInteractions(h.permissionRepository);
     }
 
+    // ---- Zielbezogenes Vergeben/Entziehen: Authentifizierung zuerst ----
+
+    @Test
+    void grantPermissionAuthenticatesBeforeTouchingCommandOrRepositories() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(new NotAuthenticatedException()).when(h.guard)
+                .authenticateFor(SecurityAction.PERMISSION_GRANT, h.rootTarget);
+
+        assertThrows(NotAuthenticatedException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(null, null, null)));
+
+        verifyNoLookupAndNoAccessDecision(h);
+    }
+
+    @Test
+    void grantPermissionReportsPendingPasswordChangeBeforeTouchingRepositories() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(new PasswordChangeRequiredException()).when(h.guard)
+                .authenticateFor(SecurityAction.PERMISSION_GRANT, h.rootTarget);
+
+        assertThrows(PasswordChangeRequiredException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1))));
+
+        verifyNoLookupAndNoAccessDecision(h);
+    }
+
+    @Test
+    void revokePermissionAuthenticatesBeforeTouchingRepositories() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(new NotAuthenticatedException()).when(h.guard)
+                .authenticateFor(SecurityAction.PERMISSION_REVOKE, h.rootTarget);
+
+        assertThrows(NotAuthenticatedException.class, () -> h.service.revokePermission(null));
+
+        verifyNoLookupAndNoAccessDecision(h);
+    }
+
+    @Test
+    void revokePermissionReportsPendingPasswordChangeBeforeTouchingRepositories() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(new PasswordChangeRequiredException()).when(h.guard)
+                .authenticateFor(SecurityAction.PERMISSION_REVOKE, h.rootTarget);
+
+        assertThrows(PasswordChangeRequiredException.class, () -> h.service.revokePermission(new PermissionId(1)));
+
+        verifyNoLookupAndNoAccessDecision(h);
+    }
+
+    private static void verifyNoLookupAndNoAccessDecision(ServiceHarness h) {
+        verifyNoInteractions(h.userRepository, h.rightRepository, h.permissionRepository, h.allowedAuthorities,
+                h.securedObjectResolver, h.accessPolicy, h.administrationPolicy);
+        verify(h.guard, never()).isPermitted(any(), any());
+        verify(h.guard, never()).require(any(), any());
+        verify(h.guard, never()).requireOnTarget(any(), any(), any());
+        verify(h.guard, never()).requireOnTarget(any(), any(), any(), any());
+        verify(h.audit, never()).publish(any());
+    }
+
+    // ---- Zielbezogenes Vergeben/Entziehen: Wurzelrecht bleibt wie 1.0.0 ----
+
+    @Test
+    void grantPermissionWithRootRightUsesRootCheckOnly() {
+        ServiceHarness h = new ServiceHarness();
+        User alice = user(1, "alice");
+        Right read = right(1, "READ");
+        when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
+        when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+        when(h.idGenerator.nextPermissionId()).thenReturn(new PermissionId(9));
+        when(h.permissionRepository.save(any(Permission.class))).thenAnswer(call -> call.getArgument(0));
+        h.allowAuthority(READ_ID);
+
+        h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1)));
+
+        InOrder order = inOrder(h.guard);
+        order.verify(h.guard).authenticateFor(SecurityAction.PERMISSION_GRANT, h.rootTarget);
+        order.verify(h.guard).isPermitted(SecurityAction.PERMISSION_GRANT, h.rootTarget);
+        order.verify(h.guard).require(SecurityAction.PERMISSION_GRANT, h.rootTarget);
+        verify(h.guard, never()).requireOnTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void revokePermissionWithRootRightUsesRootCheckOnly() {
+        ServiceHarness h = new ServiceHarness();
+        Permission permission = permission(3, user(1, "alice"), right(1, "READ"), target(1));
+        when(h.permissionRepository.findById(new PermissionId(3))).thenReturn(Optional.of(permission));
+
+        h.service.revokePermission(new PermissionId(3));
+
+        InOrder order = inOrder(h.guard, h.permissionRepository);
+        order.verify(h.guard).authenticateFor(SecurityAction.PERMISSION_REVOKE, h.rootTarget);
+        order.verify(h.guard).require(SecurityAction.PERMISSION_REVOKE, h.rootTarget);
+        order.verify(h.permissionRepository).findById(new PermissionId(3));
+        verify(h.guard, never()).requireOnTarget(any(), any(), any());
+        verify(h.permissionRepository).delete(permission);
+    }
+
+    // ---- Zielbezogenes Vergeben/Entziehen: Zielrecht ----
+
+    @Test
+    void grantPermissionOnTargetChecksTargetRightInsteadOfRootRight() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        User alice = user(1, "alice");
+        Right read = right(1, "READ");
+        when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
+        when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+        when(h.idGenerator.nextPermissionId()).thenReturn(new PermissionId(9));
+        when(h.permissionRepository.save(any(Permission.class))).thenAnswer(call -> call.getArgument(0));
+        h.allowAuthority(READ_ID);
+
+        h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1)));
+
+        InOrder order = inOrder(h.guard);
+        order.verify(h.guard).authenticateFor(SecurityAction.PERMISSION_GRANT, h.rootTarget);
+        order.verify(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_GRANT), eq(h.rootTarget), eq(target(1)), any());
+        verify(h.guard, never()).require(any(), any());
+        verify(h.accessPolicy).assertNoEscalation(
+                eq(h.principal), eq(read), eq(target(1)), eq(h.rootTarget), any(), any());
+        verify(h.permissionRepository).save(any());
+    }
+
+    @Test
+    void grantPermissionOnForeignTargetIsDeniedBeforeAnyLookup() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_GRANT), eq(h.rootTarget), eq(target(2)), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(2))));
+
+        verifyNoInteractions(h.userRepository, h.rightRepository, h.permissionRepository, h.allowedAuthorities,
+                h.securedObjectResolver, h.accessPolicy);
+    }
+
+    @Test
+    void grantPermissionOnRootTargetWithoutRootRightIsDenied() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_GRANT), eq(h.rootTarget), eq(h.rootTarget), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, h.rootTarget)));
+
+        verify(h.permissionRepository, never()).save(any());
+    }
+
+    @Test
+    void grantPermissionWithoutTargetIsHandedToGuardAndDenied() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_GRANT), eq(h.rootTarget), isNull(), any());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, null)));
+
+        verifyNoInteractions(h.userRepository, h.rightRepository, h.permissionRepository);
+    }
+
+    @Test
+    void grantPermissionOnUnregisteredTargetIsDeniedNotReportedAsNotFound() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        denyWhenExistencePredicateFails(h);
+        when(h.securedObjectResolver.resolve(target(9))).thenReturn(Optional.empty());
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(9))));
+
+        verifyNoInteractions(h.userRepository, h.rightRepository, h.permissionRepository);
+    }
+
+    @Test
+    void grantPermissionOnRegisteredTargetPassesExistencePredicate() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        denyWhenExistencePredicateFails(h);
+        User alice = user(1, "alice");
+        Right read = right(1, "READ");
+        when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
+        when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+        when(h.idGenerator.nextPermissionId()).thenReturn(new PermissionId(9));
+        when(h.permissionRepository.save(any(Permission.class))).thenAnswer(call -> call.getArgument(0));
+        h.allowAuthority(READ_ID);
+
+        h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1)));
+
+        verify(h.permissionRepository).save(any());
+    }
+
+    @Test
+    void grantPermissionOnTargetStopsWhenGrantWouldEscalate() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        User alice = user(1, "alice");
+        Right read = right(1, "READ");
+        when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
+        when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+        h.allowAuthority(READ_ID);
+        doThrow(new PrivilegeEscalationException("READ")).when(h.accessPolicy)
+                .assertNoEscalation(eq(h.principal), eq(read), eq(target(1)), eq(h.rootTarget), any(), any());
+
+        assertThrows(PrivilegeEscalationException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1))));
+
+        verify(h.permissionRepository, never()).save(any());
+    }
+
+    @Test
+    void grantPermissionOfExistingPermissionOnTargetDoesNotSkipEscalationCheck() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_GRANT);
+        User alice = user(1, "alice");
+        Right read = right(1, "READ");
+        when(h.userRepository.findById(ALICE_ID)).thenReturn(Optional.of(alice));
+        when(h.rightRepository.findById(READ_ID)).thenReturn(Optional.of(read));
+        when(h.securedObjectResolver.resolve(target(1))).thenReturn(Optional.of(mock(SecuredObject.class)));
+        h.allowAuthority(READ_ID);
+        when(h.permissionRepository.findByTriple(alice, read, target(1)))
+                .thenReturn(Optional.of(permission(2, alice, read, target(1))));
+        doThrow(new PrivilegeEscalationException("READ")).when(h.accessPolicy)
+                .assertNoEscalation(eq(h.principal), eq(read), eq(target(1)), eq(h.rootTarget), any(), any());
+
+        assertThrows(PrivilegeEscalationException.class,
+                () -> h.service.grantPermission(new GrantPermissionCommand(ALICE_ID, READ_ID, target(1))));
+    }
+
+    @Test
+    void revokePermissionOnTargetChecksTargetOfStoredPermission() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_REVOKE);
+        Permission permission = permission(3, user(1, "alice"), right(1, "READ"), target(1));
+        when(h.permissionRepository.findById(new PermissionId(3))).thenReturn(Optional.of(permission));
+
+        h.service.revokePermission(new PermissionId(3));
+
+        InOrder order = inOrder(h.guard, h.permissionRepository);
+        order.verify(h.guard).authenticateFor(SecurityAction.PERMISSION_REVOKE, h.rootTarget);
+        order.verify(h.permissionRepository).findById(new PermissionId(3));
+        order.verify(h.guard).requireOnTarget(SecurityAction.PERMISSION_REVOKE, h.rootTarget, target(1));
+        order.verify(h.permissionRepository).delete(permission);
+        verify(h.guard, never()).require(any(), any());
+    }
+
+    @Test
+    void revokePermissionOfForeignTargetIsDeniedAndKeepsPermission() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_REVOKE);
+        Permission permission = permission(3, user(2, "bob"), right(1, "READ"), target(2));
+        when(h.permissionRepository.findById(new PermissionId(3))).thenReturn(Optional.of(permission));
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                SecurityAction.PERMISSION_REVOKE, h.rootTarget, target(2));
+
+        assertThrows(AccessDeniedException.class, () -> h.service.revokePermission(new PermissionId(3)));
+
+        verify(h.permissionRepository, never()).delete(any());
+        verifyNoInteractions(h.accessPolicy, h.administrationPolicy);
+    }
+
+    @Test
+    void revokeOfUnknownPermissionOnTargetScopeIsDeniedNotReportedAsNotFound() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_REVOKE);
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_REVOKE), eq(h.rootTarget), isNull());
+
+        assertThrows(AccessDeniedException.class, () -> h.service.revokePermission(new PermissionId(3)));
+
+        verify(h.permissionRepository, never()).delete(any());
+    }
+
+    @Test
+    void revokeOfUnknownPermissionOnTargetScopeFailsClosedEvenIfGuardDoesNotThrow() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_REVOKE);
+
+        assertThrows(AccessDeniedException.class, () -> h.service.revokePermission(new PermissionId(3)));
+
+        verify(h.permissionRepository, never()).delete(any());
+    }
+
+    @Test
+    void revokePermissionOnTargetStopsWhenRevokeWouldEscalate() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_REVOKE);
+        Permission permission = permission(3, user(1, "alice"), right(1, "SECRET"), target(1));
+        when(h.permissionRepository.findById(new PermissionId(3))).thenReturn(Optional.of(permission));
+        doThrow(new PrivilegeEscalationException("SECRET")).when(h.accessPolicy)
+                .assertNoEscalation(eq(h.principal), eq(permission.getAuthority()), eq(target(1)),
+                        eq(h.rootTarget), any(), any());
+
+        assertThrows(PrivilegeEscalationException.class, () -> h.service.revokePermission(new PermissionId(3)));
+
+        verify(h.permissionRepository, never()).delete(any());
+    }
+
+    @Test
+    void revokePermissionOnTargetStillProtectsTheLastAdministrator() {
+        ServiceHarness h = new ServiceHarness();
+        withoutRootRight(h, SecurityAction.PERMISSION_REVOKE);
+        Permission permission = permission(3, user(1, "alice"), right(1, "ADMIN"), target(1));
+        when(h.permissionRepository.findById(new PermissionId(3))).thenReturn(Optional.of(permission));
+        doThrow(new LastAdminRightRevokeException()).when(h.administrationPolicy)
+                .assertCanRevoke(eq(permission), any(), any(), any());
+
+        assertThrows(LastAdminRightRevokeException.class, () -> h.service.revokePermission(new PermissionId(3)));
+
+        verify(h.permissionRepository, never()).delete(any());
+    }
+
+    private static void withoutRootRight(ServiceHarness h, SecurityAction action) {
+        when(h.guard.isPermitted(eq(action), eq(h.rootTarget))).thenReturn(false);
+    }
+
+    /** Verhaelt sich wie der echte Guard: ein Ziel, fuer das das Praedikat false liefert, wird verweigert. */
+    private static void denyWhenExistencePredicateFails(ServiceHarness h) {
+        doAnswer(call -> {
+            Predicate<SecuredObjectId> targetExists = call.getArgument(3);
+            SecuredObjectId requested = call.getArgument(2);
+            if (!targetExists.test(requested)) {
+                throw denied();
+            }
+            return null;
+        }).when(h.guard).requireOnTarget(any(), any(), any(), any());
+    }
+
     @Test
     void getUsersWithAuthorityRequiresPermissionRead() {
         ServiceHarness h = new ServiceHarness();
-        doThrow(denied()).when(h.guard).require(eq(SecurityAction.PERMISSION_READ), any());
+        when(h.guard.isPermitted(SecurityAction.PERMISSION_READ, h.rootTarget)).thenReturn(false);
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_READ), eq(h.rootTarget), any(), any());
 
         assertThrows(AccessDeniedException.class, () -> h.service.getUsersWithAuthority(READ_ID, target(1)));
 
         verifyNoInteractions(h.userRepository);
+    }
+
+    @Test
+    void getUsersWithAuthorityAuthenticatesAndChecksTargetBeforeReadingAuthorities() {
+        ServiceHarness h = new ServiceHarness();
+        when(h.guard.isPermitted(SecurityAction.PERMISSION_READ, h.rootTarget)).thenReturn(false);
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_READ), eq(h.rootTarget), eq(target(1)), any());
+
+        assertThrows(AccessDeniedException.class, () -> h.service.getUsersWithAuthority(READ_ID, target(1)));
+
+        InOrder order = inOrder(h.guard);
+        order.verify(h.guard).authenticateFor(SecurityAction.PERMISSION_READ, h.rootTarget);
+        order.verify(h.guard).isPermitted(SecurityAction.PERMISSION_READ, h.rootTarget);
+        order.verify(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_READ), eq(h.rootTarget), eq(target(1)), any());
+        verifyNoInteractions(h.rightRepository, h.userRepository);
+    }
+
+    @Test
+    void grantableAuthorityUseCasesRequireTheirRootActionsBeforeAccessingData() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(SecurityAction.GRANTABLE_AUTHORITIES_READ, h.rootTarget);
+        doThrow(denied()).when(h.guard).require(SecurityAction.GRANTABLE_AUTHORITIES_SET, h.rootTarget);
+        doThrow(denied()).when(h.guard).require(SecurityAction.GRANTABLE_AUTHORITIES_CLEAR, h.rootTarget);
+
+        assertThrows(AccessDeniedException.class, () -> h.service.getGrantableAuthorities("Client"));
+        assertThrows(AccessDeniedException.class, () -> h.service.setGrantableAuthorities(
+                new SetGrantableAuthoritiesCommand(new RoleId(1), "Client", Set.of())));
+        assertThrows(AccessDeniedException.class, () -> h.service.clearGrantableAuthorities(
+                new ClearGrantableAuthoritiesCommand(new RoleId(1), "Client")));
+
+        verifyNoInteractions(h.grantableAuthorities, h.rightRepository, h.audit);
+    }
+
+    @Test
+    void grantableAuthorityReadIsGuardedBeforeTypeValidation() {
+        ServiceHarness h = new ServiceHarness();
+        doThrow(denied()).when(h.guard).require(SecurityAction.GRANTABLE_AUTHORITIES_READ, h.rootTarget);
+
+        assertThrows(AccessDeniedException.class, () -> h.service.getGrantableAuthorities(null));
+
+        verifyNoInteractions(h.grantableAuthorities);
     }
 
     @Test
@@ -446,7 +834,10 @@ class SecurityApplicationServiceAccessTest {
     @Test
     void permissionsOfSomeoneElseRequirePermissionRead() {
         ServiceHarness h = new ServiceHarness();
-        doThrow(denied()).when(h.guard).require(eq(SecurityAction.PERMISSION_READ), any());
+        when(h.guard.isPermitted(SecurityAction.PERMISSION_READ, h.rootTarget)).thenReturn(false);
+        doThrow(denied()).when(h.guard).requireOnTarget(
+                eq(SecurityAction.PERMISSION_READ), eq(h.rootTarget), any(), any());
+        doThrow(denied()).when(h.guard).require(eq(SecurityAction.PERMISSION_READ), eq(h.rootTarget));
 
         assertThrows(AccessDeniedException.class, () -> h.service.getPermissions(ALICE_ID));
         assertThrows(AccessDeniedException.class, () -> h.service.getEffectivePermissions(ALICE_ID));

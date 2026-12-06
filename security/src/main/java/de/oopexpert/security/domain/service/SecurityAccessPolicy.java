@@ -10,12 +10,15 @@ import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.SecurityRights;
 import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
+import de.oopexpert.security.domain.model.ids.RoleId;
 import de.oopexpert.security.domain.model.exception.PrivilegeEscalationException;
 import de.oopexpert.security.domain.model.exception.SystemObjectProtectedException;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -90,6 +93,112 @@ public final class SecurityAccessPolicy {
                 throw new PrivilegeEscalationException(right.getName());
             }
         }
+    }
+
+    /**
+     * Enforces the exact per-holder role ceiling for target-scoped grant and revoke operations.
+     */
+    public void assertWithinGrantCeiling(
+            AbstractUser principal,
+            SecurityAction action,
+            AbstractRight authority,
+            SecuredObjectId target,
+            SecuredObjectId rootTarget,
+            Map<RoleId, Set<AuthorityId>> configuredByHolder,
+            Collection<Permission> permissions,
+            Collection<Group> allGroups) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        Objects.requireNonNull(action, "action must not be null");
+        Objects.requireNonNull(authority, "authority must not be null");
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(rootTarget, "rootTarget must not be null");
+        Objects.requireNonNull(configuredByHolder, "configuredByHolder must not be null");
+        Objects.requireNonNull(permissions, "permissions must not be null");
+        Objects.requireNonNull(allGroups, "allGroups must not be null");
+        Objects.requireNonNull(authority.getAuthorityId(), "authorityId must not be null");
+        if (action != SecurityAction.PERMISSION_GRANT && action != SecurityAction.PERMISSION_REVOKE) {
+            throw new IllegalArgumentException("Grant ceiling only supports permission grant and revoke actions");
+        }
+        if (isAdministrator(principal, rootTarget, permissions, allGroups)
+                || isPermitted(principal, action, rootTarget, permissions, allGroups)) {
+            return;
+        }
+
+        Set<AbstractUser> effectiveSubjects = authorizationPolicy.effectiveSubjects(principal, allGroups);
+        Set<RoleId> holderRoles = new LinkedHashSet<>();
+        boolean unrestricted = hasDirectOperationRight(action, target, effectiveSubjects, permissions);
+        for (Permission permission : permissions) {
+            if (!target.equals(permission.getTarget()) || !effectiveSubjects.contains(permission.getSubject())) {
+                continue;
+            }
+            Set<AbstractRight> effectiveRights = authorizationPolicy.effectiveRights(permission.getAuthority());
+            boolean holdsOperation = effectiveRights.stream()
+                    .anyMatch(right -> action.rightName().equals(right.getName()));
+            if (!holdsOperation) {
+                continue;
+            }
+            for (AbstractRight holder : effectiveRights) {
+                if (holder instanceof Role role && !role.isDeleted()
+                        && authorizationPolicy.effectiveRights(role).stream()
+                                .anyMatch(right -> action.rightName().equals(right.getName()))) {
+                    holderRoles.add(new RoleId(role.getId()));
+                }
+            }
+        }
+        if (unrestricted || holderRoles.isEmpty()) {
+            return;
+        }
+        for (RoleId holderRoleId : holderRoles) {
+            Set<AuthorityId> configuredAuthorities = configuredByHolder.get(holderRoleId);
+            if (configuredAuthorities == null || configuredAuthorities.contains(authority.getAuthorityId())) {
+                return;
+            }
+        }
+        throw PrivilegeEscalationException.exceedsGrantCeiling(authority.getName());
+    }
+
+    private boolean hasDirectOperationRight(
+            SecurityAction action,
+            SecuredObjectId target,
+            Set<AbstractUser> effectiveSubjects,
+            Collection<Permission> permissions) {
+        for (Permission permission : permissions) {
+            if (!target.equals(permission.getTarget()) || !effectiveSubjects.contains(permission.getSubject())
+                    || !(permission.getAuthority() instanceof Right)) {
+                continue;
+            }
+            if (permission.getAuthority().getName().equals(action.rightName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns the exact targets on which the principal holds the requested action. */
+    public Set<SecuredObjectId> permittedTargets(
+            AbstractUser principal,
+            SecurityAction action,
+            Collection<Permission> permissions,
+            Collection<Group> allGroups) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        Objects.requireNonNull(action, "action must not be null");
+        Objects.requireNonNull(action.rightName(), "action rightName must not be null");
+        Objects.requireNonNull(permissions, "permissions must not be null");
+        Objects.requireNonNull(allGroups, "allGroups must not be null");
+
+        Set<AbstractUser> effectiveSubjects = authorizationPolicy.effectiveSubjects(principal, allGroups);
+        Set<SecuredObjectId> targets = new LinkedHashSet<>();
+        for (Permission permission : permissions) {
+            if (!effectiveSubjects.contains(permission.getSubject())) {
+                continue;
+            }
+            boolean permitted = authorizationPolicy.effectiveRights(permission.getAuthority()).stream()
+                    .anyMatch(right -> action.rightName().equals(right.getName()));
+            if (permitted) {
+                targets.add(permission.getTarget());
+            }
+        }
+        return Set.copyOf(targets);
     }
 
     /**

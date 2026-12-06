@@ -36,6 +36,8 @@ import de.oopexpert.security.ports.inbound.command.RenameRoleCommand;
 import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectCommand;
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand;
+import de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand;
+import de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.LoginSessionView;
@@ -46,8 +48,10 @@ import de.oopexpert.security.ports.inbound.view.SecuredObjectView;
 import de.oopexpert.security.ports.inbound.view.UserView;
 import de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView;
 import de.oopexpert.security.ports.inbound.view.AllowedAuthorityView;
+import de.oopexpert.security.ports.inbound.view.GrantableAuthoritiesView;
 import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
+import de.oopexpert.security.ports.outbound.GrantableAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.ClockPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
 import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
@@ -81,6 +85,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
             RightRepositoryPort rightRepository,
             PermissionRepositoryPort permissionRepository,
             AllowedAuthoritiesPort allowedAuthorities,
+            GrantableAuthoritiesPort grantableAuthorities,
             SecuredObjectResolverPort securedObjectResolver,
             PasswordHasherPort passwordHasher,
             IdGeneratorPort idGenerator,
@@ -131,6 +136,7 @@ public final class SecurityApplicationService implements SecurityUseCase {
                 rightRepository,
                 permissionRepository,
                 allowedAuthorities,
+                grantableAuthorities,
                 securedObjectResolver,
                 idGenerator,
                 subjectHierarchyResolver,
@@ -400,6 +406,21 @@ public final class SecurityApplicationService implements SecurityUseCase {
     @Override
     public void setAllowedAuthorities(SetAllowedAuthoritiesCommand command) {
         writeAction(() -> permissionHandler.setAllowedAuthorities(command));
+    }
+
+    @Override
+    public List<GrantableAuthoritiesView> getGrantableAuthorities(String typeId) {
+        return read(() -> permissionHandler.getGrantableAuthorities(typeId));
+    }
+
+    @Override
+    public void setGrantableAuthorities(SetGrantableAuthoritiesCommand command) {
+        writeAction(() -> permissionHandler.setGrantableAuthorities(command));
+    }
+
+    @Override
+    public void clearGrantableAuthorities(ClearGrantableAuthoritiesCommand command) {
+        writeAction(() -> permissionHandler.clearGrantableAuthorities(command));
     }
 
     @Override

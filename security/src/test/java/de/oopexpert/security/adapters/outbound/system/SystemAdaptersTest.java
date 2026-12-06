@@ -67,6 +67,39 @@ class SystemAdaptersTest {
     }
 
     @Test
+    void auditDetailsAreIncludedOnlyWhenNonEmpty() {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        SystemLoggerAudit logger = SystemLoggerAudit.json(output);
+
+        logger.publish(new AuditEvent(7L, "alice", "PERMISSION_GRANT", "Client#1",
+                AuditEvent.Outcome.SUCCESS, "subject=USER#2 bob"));
+        logger.publish(new AuditEvent(8L, "alice", "LOGIN", "root#1", AuditEvent.Outcome.ALLOWED));
+
+        String[] lines = bytes.toString(StandardCharsets.UTF_8).split("\\R");
+        assertTrue(lines[0].contains("\"details\":\"subject=USER#2 bob\""));
+        assertFalse(lines[1].contains("\"details\""));
+    }
+
+    @Test
+    void systemLoggerIncludesDetailsOnlyWhenNonEmpty() {
+        System.Logger logger = mock(System.Logger.class);
+
+        new SystemLoggerAudit(logger).publish(new AuditEvent(7L, "alice", "PERMISSION_GRANT", "Client#1",
+                AuditEvent.Outcome.SUCCESS, "subject=USER#2 bob"));
+        new SystemLoggerAudit(logger).publish(new AuditEvent(8L, "alice", "LOGIN", "root#1",
+                AuditEvent.Outcome.ALLOWED));
+
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(logger, org.mockito.Mockito.times(2)).log(eq(System.Logger.Level.INFO), message.capture(), any(Object[].class));
+        assertTrue(message.getAllValues().get(0).contains("details={5}"));
+        assertFalse(message.getAllValues().get(1).contains("details"));
+        ArgumentCaptor<Object[]> parameters = ArgumentCaptor.forClass(Object[].class);
+        verify(logger, org.mockito.Mockito.times(2)).log(eq(System.Logger.Level.INFO), anyString(), parameters.capture());
+        assertEquals("subject=USER#2 bob", parameters.getAllValues().get(0)[5]);
+    }
+
+    @Test
     void auditNeutralizesControlCharactersInPrincipal() {
         System.Logger logger = mock(System.Logger.class);
 

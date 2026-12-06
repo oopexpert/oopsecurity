@@ -41,10 +41,15 @@ class SecuredObjectResolverRouterTest {
 
     @Test
     void registerRejectsMissingConsumerObject() {
-        SecuredObjectResolverRouter router = new SecuredObjectResolverRouter(
-                new InMemorySecuredObjectRegistry(), id -> Optional.empty());
+        InMemorySecuredObjectRegistry registry = new InMemorySecuredObjectRegistry();
+        SecuredObjectResolverRouter router = new SecuredObjectResolverRouter(registry, id -> Optional.empty());
 
-        assertThrows(NotFoundException.class, () -> router.register(new TestBusinessObject(43)));
+        NotFoundException failure = assertThrows(NotFoundException.class,
+                () -> router.register(new TestBusinessObject(43)));
+
+        assertTrue(failure.getMessage().startsWith("BusinessObject mit der ID '"));
+        assertTrue(failure.getMessage().endsWith("' wurde nicht gefunden."));
+        assertTrue(registry.snapshot().isEmpty());
     }
 
     @Test

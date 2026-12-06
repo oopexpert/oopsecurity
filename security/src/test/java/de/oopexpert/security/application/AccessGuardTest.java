@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -30,8 +32,11 @@ import de.oopexpert.security.ports.outbound.PermissionRepositoryPort;
 import de.oopexpert.security.ports.outbound.SessionPort;
 import de.oopexpert.security.ports.outbound.UserRepositoryPort;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -192,5 +197,179 @@ class AccessGuardTest {
         when(h.session.get()).thenReturn(Optional.empty());
 
         assertThrows(NotAuthenticatedException.class, () -> h.guard.isPermitted(SecurityAction.USER_READ, ROOT));
+    }
+
+    // ---- requireOnTarget ----
+
+    @Test
+    void requireOnTargetAllowsAndAuditsExactlyOneAllowedEventWithTarget() {
+        GuardHarness h = new GuardHarness();
+        User alice = h.login(user(1, "alice"));
+        when(h.policy.isPermitted(eq(alice), eq(SecurityAction.PERMISSION_GRANT), eq(target(7)), any(), any()))
+                .thenReturn(true);
+
+        h.guard.requireOnTarget(SecurityAction.PERMISSION_GRANT, ROOT, target(7));
+
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(h.audit, times(1)).publish(event.capture());
+        assertEquals("alice", event.getValue().principal());
+        assertEquals("PERMISSION_GRANT", event.getValue().action());
+        assertEquals("test.Target#7", event.getValue().target());
+        assertEquals(AuditEvent.Outcome.ALLOWED, event.getValue().outcome());
+    }
+
+    @Test
+    void requireOnTargetChecksOnlyTheRequestedTargetAndNeverTheRoot() {
+        GuardHarness h = new GuardHarness();
+        User alice = h.login(user(1, "alice"));
+        when(h.policy.isPermitted(eq(alice), eq(SecurityAction.PERMISSION_GRANT), eq(target(7)), any(), any()))
+                .thenReturn(true);
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.guard.requireOnTarget(SecurityAction.PERMISSION_GRANT, ROOT, target(8)));
+
+        verify(h.policy).isPermitted(eq(alice), eq(SecurityAction.PERMISSION_GRANT), eq(target(8)), any(), any());
+        verify(h.policy, never()).isPermitted(any(), any(), eq(ROOT), any(), any());
+        verify(h.policy, never()).isAdministrator(any(), any(), any(), any());
+    }
+
+    @Test
+    void requireOnTargetAuditsOneDeniedEventWithRequestedTarget() {
+        GuardHarness h = new GuardHarness();
+        h.login(user(1, "alice"));
+        when(h.policy.isPermitted(any(), any(), any(), any(), any())).thenReturn(false);
+
+        AccessDeniedException exception = assertThrows(AccessDeniedException.class,
+                () -> h.guard.requireOnTarget(SecurityAction.PERMISSION_REVOKE, ROOT, target(7)));
+
+        assertTrue(exception.getMessage().contains("PERMISSION_REVOKE"));
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(h.audit, times(1)).publish(event.capture());
+        assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
+        assertEquals("alice", event.getValue().principal());
+        assertEquals("test.Target#7", event.getValue().target());
+    }
+
+    @Test
+    void requireOnTargetDeniesNullTargetWithRootAsAuditTarget() {
+        GuardHarness h = new GuardHarness();
+        h.login(user(1, "alice"));
+
+        assertThrows(AccessDeniedException.class,
+                () -> h.guard.requireOnTarget(SecurityAction.PERMISSION_REVOKE, ROOT, null));
+
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(h.audit, times(1)).publish(event.capture());
+        assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
+        assertEquals("test.Target#1", event.getValue().target());
+        verifyNoInteractions(h.policy);
+    }
+
+    @Test
+    void requireOnTargetEvaluatesExistencePredicateOnlyAfterPositiveRightCheck() {
+        GuardHarness h = new GuardHarness();
+        h.login(user(1, "alice"));
+        when(h.policy.isPermitted(any(), any(), any(), any(), any())).thenReturn(false);
+        AtomicInteger predicateCalls = new AtomicInteger();
+
+        assertThrows(AccessDeniedException.class, () -> h.guard.requireOnTarget(
+                SecurityAction.PERMISSION_GRANT, ROOT, target(7), id -> predicateCalls.incrementAndGet() > 0));
+
+        assertEquals(0, predicateCalls.get());
+    }
+
+    @Test
+    void requireOnTargetAllowsWhenRightIsHeldAndTargetExists() {
+        GuardHarness h = new GuardHarness();
+        h.login(user(1, "alice"));
+        when(h.policy.isPermitted(any(), any(), any(), any(), any())).thenReturn(true);
+        List<SecuredObjectId> asked = new ArrayList<>();
+
+        h.guard.requireOnTarget(SecurityAction.PERMISSION_GRANT, ROOT, target(7), id -> asked.add(id));
+
+        assertEquals(List.of(target(7)), asked);
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(h.audit, times(1)).publish(event.capture());
+        assertEquals(AuditEvent.Outcome.ALLOWED, event.getValue().outcome());
+    }
+
+    @Test
+    void requireOnTargetDeniesMissingTargetWithSameExceptionAndTargetInAudit() {
+        GuardHarness h = new GuardHarness();
+        h.login(user(1, "alice"));
+        when(h.policy.isPermitted(any(), any(), any(), any(), any())).thenReturn(true);
+
+        AccessDeniedException exception = assertThrows(AccessDeniedException.class, () -> h.guard.requireOnTarget(
+                SecurityAction.PERMISSION_GRANT, ROOT, target(9), id -> false));
+
+        assertTrue(exception.getMessage().contains("PERMISSION_GRANT"));
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(h.audit, times(1)).publish(event.capture());
+        assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
+        assertEquals("test.Target#9", event.getValue().target());
+    }
+
+    @Test
+    void requireOnTargetDoesNotRevealWhetherTargetExistsWhenAccessIsDenied() {
+        GuardHarness withoutRight = new GuardHarness();
+        withoutRight.login(user(1, "alice"));
+        AccessDeniedException missingRight = assertThrows(AccessDeniedException.class,
+                () -> withoutRight.guard.requireOnTarget(
+                        SecurityAction.PERMISSION_GRANT, ROOT, target(7), id -> true));
+
+        GuardHarness missingTarget = new GuardHarness();
+        missingTarget.login(user(1, "alice"));
+        when(missingTarget.policy.isPermitted(any(), any(), any(), any(), any())).thenReturn(true);
+        AccessDeniedException targetDoesNotExist = assertThrows(AccessDeniedException.class,
+                () -> missingTarget.guard.requireOnTarget(
+                        SecurityAction.PERMISSION_GRANT, ROOT, target(7), id -> false));
+
+        assertEquals(missingRight.getMessage(), targetDoesNotExist.getMessage());
+    }
+
+    @Test
+    void requireOnTargetWithoutLoginIsAuditedAsDeniedWithoutPrincipalAndRootTarget() {
+        GuardHarness h = new GuardHarness();
+        when(h.session.get()).thenReturn(Optional.empty());
+        AtomicInteger predicateCalls = new AtomicInteger();
+
+        assertThrows(NotAuthenticatedException.class, () -> h.guard.requireOnTarget(
+                SecurityAction.PERMISSION_GRANT, ROOT, target(7), id -> predicateCalls.incrementAndGet() > 0));
+
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(h.audit, times(1)).publish(event.capture());
+        assertEquals(AuditEvent.Outcome.DENIED, event.getValue().outcome());
+        assertEquals(null, event.getValue().principal());
+        assertEquals("test.Target#1", event.getValue().target());
+        assertEquals(0, predicateCalls.get());
+        verifyNoInteractions(h.policy);
+    }
+
+    @Test
+    void requireOnTargetIsDeniedWhilePasswordChangeIsPending() {
+        GuardHarness h = new GuardHarness();
+        User alice = user(1, "alice");
+        alice.requirePasswordChange();
+        h.login(alice);
+
+        assertThrows(PasswordChangeRequiredException.class,
+                () -> h.guard.requireOnTarget(SecurityAction.PERMISSION_GRANT, ROOT, target(7)));
+
+        verify(h.audit, times(1)).publish(any());
+        verifyNoInteractions(h.policy);
+    }
+
+    @Test
+    void permittedTargetsReturnsPolicyTargetsWithoutPublishingAudit() {
+        GuardHarness h = new GuardHarness();
+        User maria = h.login(user(1, "maria"));
+        SecuredObjectId client = target(7);
+        when(h.policy.permittedTargets(eq(maria), eq(SecurityAction.PERMISSION_READ), any(), any()))
+                .thenReturn(Set.of(client));
+
+        assertEquals(Set.of(client), h.guard.permittedTargets(SecurityAction.PERMISSION_READ));
+
+        verify(h.policy).permittedTargets(eq(maria), eq(SecurityAction.PERMISSION_READ), any(), any());
+        verify(h.audit, never()).publish(any());
     }
 }

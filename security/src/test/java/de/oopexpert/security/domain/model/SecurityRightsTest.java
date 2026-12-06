@@ -40,6 +40,9 @@ class SecurityRightsTest {
 
         assertTrue(all.containsAll(EnumSet.allOf(SecurityAction.class)));
         assertTrue(SecurityRights.administratorDirectActions().contains(SecurityAction.ALLOWED_AUTHORITIES_SET));
+        assertTrue(SecurityRights.administratorDirectActions().contains(SecurityAction.GRANTABLE_AUTHORITIES_READ));
+        assertTrue(SecurityRights.administratorDirectActions().contains(SecurityAction.GRANTABLE_AUTHORITIES_SET));
+        assertTrue(SecurityRights.administratorDirectActions().contains(SecurityAction.GRANTABLE_AUTHORITIES_CLEAR));
         for (SecurityAction action : SecurityRights.groupMaintainerActions()) {
             assertFalse(SecurityRights.administratorDirectActions().contains(action));
         }
