@@ -3,10 +3,16 @@ package de.oopexpert.security.adapters.outbound.postgres;
 import de.oopexpert.security.bootstrap.SecurityAssembly;
 import de.oopexpert.security.bootstrap.SecurityConfig;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.SecurityDefaults;
+import de.oopexpert.security.domain.model.exception.NotFoundException;
 import de.oopexpert.security.domain.model.ids.GroupId;
+import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
+import de.oopexpert.security.domain.model.ids.AuthorityType;
+import de.oopexpert.security.domain.model.ids.RoleId;
 import de.oopexpert.security.ports.inbound.command.AddMemberCommand;
 import de.oopexpert.security.ports.inbound.command.ChangeOwnPasswordCommand;
 import de.oopexpert.security.ports.inbound.command.CreateGroupCommand;
@@ -14,6 +20,7 @@ import de.oopexpert.security.ports.inbound.command.CreateRightCommand;
 import de.oopexpert.security.ports.inbound.command.CreateUserCommand;
 import de.oopexpert.security.ports.inbound.command.GrantPermissionCommand;
 import de.oopexpert.security.ports.inbound.command.LoginCommand;
+import de.oopexpert.security.ports.inbound.command.RegisterSecuredObjectCommand;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -47,7 +54,7 @@ class PostgresSecurityIntegrationTest {
     }
 
     @Test
-    void persistsAndReloadsSecurityStateAcrossAssemblies() {
+    void persistsAndReloadsSecurityStateAcrossAssemblies() throws SQLException {
         SecurityConfig config = SecurityConfig.defaults()
                 .withDataSource(dataSource())
                 .withPasswordHasher(new de.oopexpert.security.testsupport.FastPasswordHasher())
@@ -63,6 +70,8 @@ class PostgresSecurityIntegrationTest {
                 first.rootTarget().typeId(), java.util.Set.of(right.authorityId())));
         first.useCase().grantPermission(new GrantPermissionCommand(
                 SubjectId.of(userId), right.authorityId(), first.rootTarget()));
+        assertEquals("subject=USER#" + userId.value() + " postgres_user; authority=RIGHT#"
+                + right.authorityId().value() + " postgres_access", readAuditDetails("PERMISSION_GRANT"));
 
         SecurityAssembly second = SecurityAssembly.create(config.withInitialAdminPassword("ignored-initial"));
         second.useCase().login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, "admin-secret"));
@@ -70,8 +79,20 @@ class PostgresSecurityIntegrationTest {
         assertEquals("postgres_group", second.useCase().getGroup(groupId).orElseThrow().name());
         assertEquals(1, second.useCase().getGroup(groupId).orElseThrow().members().size());
         assertEquals(true, second.useCase().hasPermission(SubjectId.of(userId), right.authorityId(), second.rootTarget()));
+        var rootAuthorities = second.useCase().getAllowedAuthorities(second.rootTarget().typeId()).stream()
+                .map(item -> item.authorityId())
+                .collect(java.util.stream.Collectors.toSet());
+        assertEquals(true, rootAuthorities.contains(right.authorityId()));
+        assertEquals(true, rootAuthorities.contains(second.useCase().getRolesAsMap()
+                .get(SecurityDefaults.ADMIN_ROLE_NAME).authorityId()));
         assertEquals(2, second.useCase().getRoles().size());
         assertEquals(new UserId(3), second.useCase().createUser(new CreateUserCommand("next_user", "next-secret")).id());
+        var permission = second.useCase().getPermissions(SubjectId.of(userId)).stream()
+                .filter(item -> item.authorityId().equals(right.authorityId()))
+                .findFirst().orElseThrow();
+        second.useCase().revokePermission(permission.id());
+        assertEquals("subject=USER#" + userId.value() + " postgres_user; authority=RIGHT#"
+                + right.authorityId().value() + " postgres_access", readAuditDetails("PERMISSION_REVOKE"));
     }
 
     @Test
@@ -82,10 +103,13 @@ class PostgresSecurityIntegrationTest {
                 ResultSet result = statement.executeQuery(
                         "SELECT version FROM sec_schema_version WHERE singleton = TRUE")) {
             assertEquals(true, result.next());
-            assertEquals(5, result.getInt(1));
+            assertEquals(6, result.getInt(1));
             assertEquals(false, result.next());
         }
         assertEquals(5, countRows("sec_sequences"));
+        assertEquals("character varying", columnDataType("sec_audit_events", "details"));
+        assertEquals(2048, columnCharacterLimit("sec_audit_events", "details"));
+        assertEquals("NO", columnNullable("sec_audit_events", "details"));
     }
 
     @Test
@@ -96,14 +120,57 @@ class PostgresSecurityIntegrationTest {
     }
 
     @Test
+    void registeringUnavailableBusinessObjectMatchesInMemoryNotFoundAndStoresNoTarget() throws SQLException {
+        UnavailableBusinessObject unavailable = new UnavailableBusinessObject(901);
+        SecuredObjectId unavailableId = SecuredObjectId.of(unavailable);
+        java.util.Map<SecuredObjectId, SecuredObject> businessObjects = new java.util.HashMap<>();
+        SecurityConfig config = SecurityConfig.defaults()
+                .withDataSource(dataSource())
+                .withPasswordHasher(new de.oopexpert.security.testsupport.FastPasswordHasher())
+                .withInitialAdminPassword("admin-initial")
+                .withBusinessObjectResolver(id -> java.util.Optional.ofNullable(businessObjects.get(id)));
+        SecurityAssembly postgres = SecurityAssembly.create(config);
+        SecurityAssembly inMemory = SecurityAssembly.create(SecurityConfig.defaults()
+                .withPasswordHasher(new de.oopexpert.security.testsupport.FastPasswordHasher())
+                .withInitialAdminPassword("admin-initial")
+                .withBusinessObjectResolver(id -> java.util.Optional.ofNullable(businessObjects.get(id))));
+        postgres.useCase().login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, "admin-initial"));
+        inMemory.useCase().login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, "admin-initial"));
+        postgres.useCase().changeOwnPassword(new ChangeOwnPasswordCommand("admin-initial", "admin-secret"));
+        inMemory.useCase().changeOwnPassword(new ChangeOwnPasswordCommand("admin-initial", "admin-secret"));
+        int successAuditsBeforeRegistration = countAuditRows("SUCCESS");
+        int permissionRowsBeforeRegistration = countRows("sec_permissions");
+
+        NotFoundException postgresFailure = assertThrows(NotFoundException.class,
+                () -> postgres.useCase().registerSecuredObject(new RegisterSecuredObjectCommand(unavailable)));
+        NotFoundException inMemoryFailure = assertThrows(NotFoundException.class,
+                () -> inMemory.useCase().registerSecuredObject(new RegisterSecuredObjectCommand(unavailable)));
+
+        assertEquals(inMemoryFailure.getClass(), postgresFailure.getClass());
+        assertEquals("BusinessObject mit der ID '" + unavailableId + "' wurde nicht gefunden.",
+                postgresFailure.getMessage());
+        assertEquals(inMemoryFailure.getMessage(), postgresFailure.getMessage());
+        assertEquals(false, targetExists(unavailableId));
+        assertEquals(successAuditsBeforeRegistration, countAuditRows("SUCCESS"));
+        assertEquals(permissionRowsBeforeRegistration, countRows("sec_permissions"));
+
+        businessObjects.put(unavailableId, unavailable);
+        postgres.useCase().registerSecuredObject(new RegisterSecuredObjectCommand(unavailable));
+        inMemory.useCase().registerSecuredObject(new RegisterSecuredObjectCommand(unavailable));
+        assertEquals(true, targetExists(unavailableId));
+    }
+
+    @Test
     void migratesVersionFourSchemaAndPersistsExactAllowedAuthoritySet() throws SQLException {
         PostgresSecurityStore store = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE sec_allowed_authorities");
+            dropGrantableAuthoritiesTables(statement);
+            statement.executeUpdate("ALTER TABLE sec_audit_events DROP COLUMN details");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 4 WHERE singleton = TRUE");
         }
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
-        assertEquals(5, readSchemaVersion());
+        assertEquals(6, readSchemaVersion());
 
         var right = new de.oopexpert.security.domain.model.ids.AuthorityId(
                 de.oopexpert.security.domain.model.ids.AuthorityType.RIGHT, 5);
@@ -122,6 +189,7 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE sec_allowed_authorities");
+            dropGrantableAuthoritiesTables(statement);
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 2 WHERE singleton = TRUE");
@@ -129,7 +197,7 @@ class PostgresSecurityIntegrationTest {
 
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
-        assertEquals(5, readSchemaVersion());
+        assertEquals(6, readSchemaVersion());
         assertEquals(true, hasCliSessionUserIndex());
     }
 
@@ -138,13 +206,14 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE sec_allowed_authorities");
+            dropGrantableAuthoritiesTables(statement);
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 3 WHERE singleton = TRUE");
         }
 
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
-        assertEquals(5, readSchemaVersion());
+        assertEquals(6, readSchemaVersion());
         assertEquals(true, tableExists("sec_audit_events"));
     }
 
@@ -169,11 +238,41 @@ class PostgresSecurityIntegrationTest {
     }
 
     @Test
+    void auditDetailsArePersistedReadBackAndRolledBackWithTheirBusinessMutation() throws SQLException {
+        PostgresSecurityStore store = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        var event = new de.oopexpert.security.domain.model.AuditEvent(100L, "alice", "PERMISSION_GRANT",
+                "Client#1", de.oopexpert.security.domain.model.AuditEvent.Outcome.SUCCESS,
+                "subject=USER#2 bob; authority=ROLE#3 Inspector");
+
+        store.execute(() -> store.publishAudit(event));
+        assertEquals(event.details(), readLatestAuditDetails());
+
+        assertThrows(IllegalStateException.class, () -> store.execute(() -> {
+            store.publishAudit(new de.oopexpert.security.domain.model.AuditEvent(101L, "alice", "PERMISSION_REVOKE",
+                    "Client#1", de.oopexpert.security.domain.model.AuditEvent.Outcome.SUCCESS, "subject=USER#2 bob"));
+            throw new IllegalStateException("business rollback");
+        }));
+        assertEquals(1, countAuditRows("SUCCESS"));
+    }
+
+    @Test
+    void legacyAuditInsertReadsEmptyDetailsByDefault() throws SQLException {
+        new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO sec_audit_events(occurred_at, principal, action, target, outcome) "
+                    + "VALUES (1, 'alice', 'LOGIN', 'root#1', 'SUCCESS')");
+        }
+
+        assertEquals("", readLatestAuditDetails());
+    }
+
+    @Test
     void migratesVersionOneSchemaAndPreservesExistingUser() throws SQLException {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("INSERT INTO sec_users VALUES (71, 'preserved', 'hash', FALSE)");
             statement.executeUpdate("DROP TABLE sec_allowed_authorities");
+            dropGrantableAuthoritiesTables(statement);
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
@@ -184,8 +283,8 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
 
         assertPreservedUser();
-        assertEquals(5, readSchemaVersion());
-        assertEquals(15, countTablesWithPrefix("sec_"));
+        assertEquals(6, readSchemaVersion());
+        assertEquals(17, countTablesWithPrefix("sec_"));
     }
 
     @Test
@@ -254,6 +353,7 @@ class PostgresSecurityIntegrationTest {
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("DROP TABLE sec_allowed_authorities");
+            dropGrantableAuthoritiesTables(statement);
             statement.executeUpdate("UPDATE sec_schema_version SET version = 3 WHERE singleton = TRUE");
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
@@ -268,6 +368,80 @@ class PostgresSecurityIntegrationTest {
         assertEquals(1, readSchemaVersion());
         assertEquals(false, tableExists("sec_login_attempts"));
         assertEquals(false, tableExists("sec_login_lockouts"));
+    }
+
+    @Test
+    void migratesVersionFiveSchemaToSixAndPreservesConfiguredEmptyState() throws SQLException {
+        new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        java.util.List<String> freshColumns = schemaColumnDefinitions();
+        java.util.List<String> freshPrimaryKeys = schemaPrimaryKeyDefinitions();
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO sec_users VALUES (71, 'preserved', 'hash', FALSE)");
+            statement.executeUpdate("INSERT INTO sec_allowed_authorities VALUES ('Client', 'ROLE', 8)");
+            statement.executeUpdate("INSERT INTO sec_audit_events(occurred_at, principal, action, target, outcome) "
+                    + "VALUES (1, 'alice', 'PERMISSION_GRANT', 'Client#1', 'SUCCESS')");
+            statement.executeUpdate("INSERT INTO sec_cli_sessions VALUES (" + "'" + "a".repeat(64)
+                    + "', 1, 100)");
+            statement.executeUpdate("DROP TABLE sec_grantable_authorities");
+            statement.executeUpdate("DROP TABLE sec_grantable_holders");
+            statement.executeUpdate("ALTER TABLE sec_audit_events DROP COLUMN details");
+            statement.executeUpdate("UPDATE sec_schema_version SET version = 5 WHERE singleton = TRUE");
+        }
+
+        PostgresSecurityStore migrated = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        assertEquals(6, readSchemaVersion());
+        assertEquals(true, tableExists("sec_grantable_holders"));
+        assertEquals(true, tableExists("sec_grantable_authorities"));
+        assertEquals(freshColumns, schemaColumnDefinitions());
+        assertEquals(freshPrimaryKeys, schemaPrimaryKeyDefinitions());
+        assertEquals(1, countRows("sec_users"));
+        assertEquals(1, countRows("sec_allowed_authorities"));
+        assertEquals(1, countRows("sec_audit_events"));
+        assertEquals("", readLatestAuditDetails());
+        assertEquals(1, countRows("sec_cli_sessions"));
+        assertEquals(java.util.Map.of(), migrated.findGrantableAuthorities("Client"));
+        migrated.setGrantableAuthorities(new RoleId(7), "Client", java.util.Set.of());
+        assertEquals(java.util.Map.of(new RoleId(7), java.util.Set.of()),
+                migrated.findGrantableAuthorities("Client"));
+    }
+
+    @Test
+    void grantableAuthoritiesArePersistedReplacedAndClearedAcrossStoreInstances() {
+        PostgresSecurityStore store = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        RoleId holder = new RoleId(7);
+        AuthorityId inspector = new AuthorityId(AuthorityType.ROLE, 8);
+        AuthorityId auditor = new AuthorityId(AuthorityType.RIGHT, 9);
+        store.setGrantableAuthorities(holder, "Client", java.util.Set.of(inspector));
+
+        PostgresSecurityStore restarted = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        assertEquals(java.util.Map.of(holder, java.util.Set.of(inspector)),
+                restarted.findGrantableAuthorities("Client"));
+        restarted.setGrantableAuthorities(holder, "Client", java.util.Set.of(auditor));
+        assertEquals(java.util.Map.of(holder, java.util.Set.of(auditor)),
+                restarted.findGrantableAuthorities("Client"));
+        restarted.clearGrantableAuthorities(holder, "Client");
+        assertEquals(java.util.Map.of(), restarted.findGrantableAuthorities("Client"));
+    }
+
+    @Test
+    void failedGrantableAuthorityReplacementRollsBackPreviousSet() {
+        PostgresSecurityStore store = new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        RoleId holder = new RoleId(7);
+        AuthorityId inspector = new AuthorityId(AuthorityType.ROLE, 8);
+        AuthorityId duplicate = new AuthorityId(AuthorityType.RIGHT, 9);
+        store.setGrantableAuthorities(holder, "Client", java.util.Set.of(inspector));
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE sec_grantable_authorities ADD CONSTRAINT reject_test_authority "
+                    + "CHECK (authority_id <> 9)");
+        } catch (SQLException failure) {
+            throw new IllegalStateException(failure);
+        }
+
+        assertThrows(RuntimeException.class, () -> store.setGrantableAuthorities(
+                holder, "Client", java.util.Set.of(duplicate)));
+
+        assertEquals(java.util.Map.of(holder, java.util.Set.of(inspector)),
+                store.findGrantableAuthorities("Client"));
     }
 
     @Test
@@ -328,18 +502,19 @@ class PostgresSecurityIntegrationTest {
         new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
         try (Connection connection = dataSource().getConnection(); PreparedStatement statement = connection.prepareStatement(
                 "UPDATE sec_schema_version SET version = ? WHERE singleton = TRUE")) {
-            statement.setInt(1, 99);
+            statement.setInt(1, 7);
             statement.executeUpdate();
         }
 
-        assertThrows(IllegalStateException.class,
+        IllegalStateException unsupported = assertThrows(IllegalStateException.class,
                 () -> new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty()));
+        org.junit.jupiter.api.Assertions.assertTrue(unsupported.getMessage().contains("supported: 1-6"));
 
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement();
                 ResultSet result = statement.executeQuery(
                         "SELECT version FROM sec_schema_version WHERE singleton = TRUE")) {
             assertEquals(true, result.next());
-            assertEquals(99, result.getInt(1));
+            assertEquals(7, result.getInt(1));
         }
     }
 
@@ -499,11 +674,70 @@ class PostgresSecurityIntegrationTest {
         try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE sec_audit_events");
             statement.executeUpdate("DROP TABLE sec_allowed_authorities");
+            dropGrantableAuthoritiesTables(statement);
             statement.executeUpdate("DROP INDEX sec_cli_sessions_user_id_idx");
             statement.executeUpdate("DROP TABLE sec_login_attempts");
             statement.executeUpdate("DROP TABLE sec_login_lockouts");
             statement.executeUpdate("UPDATE sec_schema_version SET version = 1 WHERE singleton = TRUE");
             statement.executeUpdate("INSERT INTO sec_users VALUES (71, 'preserved', 'hash', FALSE)");
+        }
+    }
+
+    @Test
+    void rejectsVersionFiveSchemaThatAlreadyContainsVersionSixAuditDetails() throws SQLException {
+        new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty());
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement()) {
+            dropGrantableAuthoritiesTables(statement);
+            statement.executeUpdate("UPDATE sec_schema_version SET version = 5 WHERE singleton = TRUE");
+        }
+
+        assertThrows(IllegalStateException.class,
+                () -> new PostgresSecurityStore(dataSource(), id -> java.util.Optional.empty()));
+
+        assertEquals(5, readSchemaVersion());
+        assertEquals(true, columnExists("sec_audit_events", "details"));
+    }
+
+    private static void dropGrantableAuthoritiesTables(Statement statement) throws SQLException {
+        statement.executeUpdate("DROP TABLE sec_grantable_authorities");
+        statement.executeUpdate("DROP TABLE sec_grantable_holders");
+    }
+
+    private static java.util.List<String> schemaColumnDefinitions() throws SQLException {
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery(
+                        "SELECT table_name || '.' || column_name || ':' || data_type || ':' "
+                                + "|| COALESCE(character_maximum_length, 0) || ':' || is_nullable "
+                                + "FROM information_schema.columns WHERE table_schema = current_schema() "
+                                + "AND left(table_name, 4) = 'sec_' ORDER BY table_name, ordinal_position")) {
+            java.util.List<String> definitions = new java.util.ArrayList<>();
+            while (result.next()) {
+                definitions.add(result.getString(1));
+            }
+            return java.util.List.copyOf(definitions);
+        }
+    }
+
+    private static java.util.List<String> schemaPrimaryKeyDefinitions() throws SQLException {
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery(
+                        "SELECT constraints.table_name || '.' || key_columns.column_name "
+                                + "FROM information_schema.table_constraints constraints "
+                                + "JOIN information_schema.key_column_usage key_columns "
+                                + "ON key_columns.constraint_catalog = constraints.constraint_catalog "
+                                + "AND key_columns.constraint_schema = constraints.constraint_schema "
+                                + "AND key_columns.constraint_name = constraints.constraint_name "
+                                + "AND key_columns.table_schema = constraints.table_schema "
+                                + "AND key_columns.table_name = constraints.table_name "
+                                + "WHERE constraints.table_schema = current_schema() "
+                                + "AND constraints.constraint_type = 'PRIMARY KEY' "
+                                + "AND left(constraints.table_name, 4) = 'sec_' "
+                                + "ORDER BY constraints.table_name, key_columns.ordinal_position")) {
+            java.util.List<String> definitions = new java.util.ArrayList<>();
+            while (result.next()) {
+                definitions.add(result.getString(1));
+            }
+            return java.util.List.copyOf(definitions);
         }
     }
 
@@ -557,6 +791,31 @@ class PostgresSecurityIntegrationTest {
         }
     }
 
+    private static int columnCharacterLimit(String table, String column) throws SQLException {
+        try (Connection connection = dataSource().getConnection(); PreparedStatement statement = connection.prepareStatement(
+                "SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = current_schema() "
+                        + "AND table_name = ? AND column_name = ?")) {
+            statement.setString(1, table);
+            statement.setString(2, column);
+            try (ResultSet result = statement.executeQuery()) {
+                result.next();
+                return result.getInt(1);
+            }
+        }
+    }
+
+    private static boolean columnExists(String table, String column) throws SQLException {
+        try (Connection connection = dataSource().getConnection(); PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+                        + "AND table_name = ? AND column_name = ?")) {
+            statement.setString(1, table);
+            statement.setString(2, column);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
     private static boolean hasConstraint(String table, String constraintType) throws SQLException {
         try (Connection connection = dataSource().getConnection(); PreparedStatement statement = connection.prepareStatement(
                 "SELECT 1 FROM information_schema.table_constraints WHERE table_schema = current_schema() "
@@ -589,8 +848,9 @@ class PostgresSecurityIntegrationTest {
     }
 
     private static int countRows(String table) throws SQLException {
-        if (!java.util.List.of("sec_users", "sec_sequences", "sec_schema_version", "sec_login_lockouts",
-                "sec_cli_sessions", "sec_audit_events", "sec_allowed_authorities")
+        if (!java.util.List.of("sec_users", "sec_permissions", "sec_sequences", "sec_schema_version", "sec_login_lockouts",
+                "sec_cli_sessions", "sec_audit_events", "sec_allowed_authorities",
+                "sec_grantable_holders", "sec_grantable_authorities")
                 .contains(table)) {
             throw new IllegalArgumentException("Unsupported test table: " + table);
         }
@@ -651,6 +911,54 @@ class PostgresSecurityIntegrationTest {
                 result.next();
                 return result.getInt(1);
             }
+        }
+    }
+
+    private static boolean targetExists(SecuredObjectId target) throws SQLException {
+        try (Connection connection = dataSource().getConnection(); PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM sec_targets WHERE target_id = ? AND target_type = ?")) {
+            statement.setLong(1, target.id());
+            statement.setString(2, target.typeId());
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
+    private static String readLatestAuditDetails() throws SQLException {
+        try (Connection connection = dataSource().getConnection(); Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery(
+                        "SELECT details FROM sec_audit_events ORDER BY event_id DESC LIMIT 1")) {
+            if (!result.next()) {
+                return null;
+            }
+            return result.getString("details");
+        }
+    }
+
+    private static String readAuditDetails(String action) throws SQLException {
+        try (Connection connection = dataSource().getConnection(); PreparedStatement statement = connection.prepareStatement(
+                "SELECT details FROM sec_audit_events WHERE action = ? ORDER BY event_id DESC LIMIT 1")) {
+            statement.setString(1, action);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return null;
+                }
+                return result.getString("details");
+            }
+        }
+    }
+
+    private record UnavailableBusinessObject(long id) implements SecuredObject {
+
+        @Override
+        public long getId() {
+            return id;
+        }
+
+        @Override
+        public String getTypeId() {
+            return UnavailableBusinessObject.class.getName();
         }
     }
 }

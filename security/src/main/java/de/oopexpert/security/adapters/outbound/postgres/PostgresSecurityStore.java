@@ -10,6 +10,7 @@ import de.oopexpert.security.domain.model.Role;
 import de.oopexpert.security.domain.model.SecuredObject;
 import de.oopexpert.security.domain.model.SecuritySystem;
 import de.oopexpert.security.domain.model.User;
+import de.oopexpert.security.domain.model.exception.NotFoundException;
 import de.oopexpert.security.domain.model.exception.SecuredObjectAlreadyRegisteredException;
 import de.oopexpert.security.domain.model.ids.AuthorityId;
 import de.oopexpert.security.domain.model.ids.AuthorityType;
@@ -22,7 +23,7 @@ import de.oopexpert.security.domain.model.ids.SubjectId;
 import de.oopexpert.security.domain.model.ids.UserId;
 import de.oopexpert.security.ports.outbound.BusinessObjectResolverPort;
 import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
-import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
+import de.oopexpert.security.ports.outbound.GrantableAuthoritiesPort;
 import de.oopexpert.security.application.AuditEventListener;
 import de.oopexpert.security.domain.model.AuditEvent;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
@@ -58,7 +59,7 @@ import java.util.function.Supplier;
 /** PostgreSQL JDBC implementation of the security persistence ports. */
 public final class PostgresSecurityStore implements UserRepositoryPort, RightRepositoryPort,
         PermissionRepositoryPort, SecuredObjectResolverPort, IdGeneratorPort, UnitOfWorkPort, SessionTokenPort,
-        LoginAttemptTrackerPort, AllowedAuthoritiesPort {
+        LoginAttemptTrackerPort, AllowedAuthoritiesPort, GrantableAuthoritiesPort {
 
     private final DataSource dataSource;
     private final BusinessObjectResolverPort businessObjects;
@@ -67,7 +68,7 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     private final SessionPort session;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final Base64.Encoder TOKEN_ENCODER = Base64.getUrlEncoder().withoutPadding();
-    private static final int SCHEMA_VERSION = 5;
+    private static final int SCHEMA_VERSION = 6;
     private static final long SCHEMA_LOCK_ID = 7_328_491_105_042_101L;
     private static final Map<String, List<String>> SCHEMA_COLUMNS = Map.ofEntries(
             Map.entry("sec_schema_version", List.of("singleton", "version")),
@@ -80,11 +81,13 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             Map.entry("sec_permissions", List.of("id", "subject_type", "subject_id", "authority_type", "authority_id", "target_id", "target_type")),
             Map.entry("sec_targets", List.of("target_id", "target_type")),
             Map.entry("sec_allowed_authorities", List.of("target_type", "authority_type", "authority_id")),
+            Map.entry("sec_grantable_holders", List.of("role_id", "target_type")),
+            Map.entry("sec_grantable_authorities", List.of("role_id", "target_type", "authority_type", "authority_id")),
             Map.entry("sec_sequences", List.of("name", "sequence_value")),
             Map.entry("sec_cli_sessions", List.of("token_hash", "user_id", "expires_at")),
             Map.entry("sec_login_attempts", List.of("attempt_id", "user_id", "failed_at")),
             Map.entry("sec_login_lockouts", List.of("user_id", "locked_until")),
-            Map.entry("sec_audit_events", List.of("event_id", "occurred_at", "principal", "action", "target", "outcome")));
+            Map.entry("sec_audit_events", List.of("event_id", "occurred_at", "principal", "action", "target", "outcome", "details")));
     private static final Map<String, Map<String, String>> SCHEMA_COLUMN_TYPES = Map.ofEntries(
             Map.entry("sec_schema_version", types("singleton", "boolean", "version", "integer")),
             Map.entry("sec_users", types("id", "bigint", "name", "character varying(30)",
@@ -102,6 +105,9 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             Map.entry("sec_targets", types("target_id", "bigint", "target_type", "character varying(512)")),
             Map.entry("sec_allowed_authorities", types("target_type", "character varying(512)",
                     "authority_type", "character varying(16)", "authority_id", "bigint")),
+            Map.entry("sec_grantable_holders", types("role_id", "bigint", "target_type", "character varying(512)")),
+            Map.entry("sec_grantable_authorities", types("role_id", "bigint", "target_type", "character varying(512)",
+                    "authority_type", "character varying(16)", "authority_id", "bigint")),
             Map.entry("sec_sequences", types("name", "character varying(32)", "sequence_value", "bigint")),
             Map.entry("sec_cli_sessions", types("token_hash", "character(64)", "user_id", "bigint",
                     "expires_at", "bigint")),
@@ -109,7 +115,8 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             Map.entry("sec_login_lockouts", types("user_id", "bigint", "locked_until", "bigint")),
             Map.entry("sec_audit_events", types("event_id", "bigint", "occurred_at", "bigint",
                     "principal", "character varying(255)", "action", "character varying(100)",
-                    "target", "character varying(1024)", "outcome", "character varying(16)")));
+                    "target", "character varying(1024)", "outcome", "character varying(16)",
+                    "details", "character varying(2048)")));
     private static final Map<String, List<String>> SCHEMA_PRIMARY_KEYS = Map.ofEntries(
             Map.entry("sec_schema_version", List.of("singleton")),
             Map.entry("sec_users", List.of("id")),
@@ -121,6 +128,8 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             Map.entry("sec_permissions", List.of("id")),
             Map.entry("sec_targets", List.of("target_id", "target_type")),
             Map.entry("sec_allowed_authorities", List.of("target_type", "authority_type", "authority_id")),
+            Map.entry("sec_grantable_holders", List.of("role_id", "target_type")),
+            Map.entry("sec_grantable_authorities", List.of("role_id", "target_type", "authority_type", "authority_id")),
             Map.entry("sec_sequences", List.of("name")),
             Map.entry("sec_cli_sessions", List.of("token_hash")),
             Map.entry("sec_login_attempts", List.of("attempt_id")),
@@ -250,12 +259,13 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             statement.executeUpdate("CREATE TABLE sec_permissions (id BIGINT PRIMARY KEY, subject_type VARCHAR(16) NOT NULL, subject_id BIGINT NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, target_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL)");
             statement.executeUpdate("CREATE TABLE sec_targets (target_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL, PRIMARY KEY (target_id, target_type))");
             statement.executeUpdate("CREATE TABLE sec_allowed_authorities (target_type VARCHAR(512) NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, PRIMARY KEY (target_type, authority_type, authority_id))");
+            createGrantableAuthoritiesTables(statement);
             statement.executeUpdate("CREATE TABLE sec_sequences (name VARCHAR(32) PRIMARY KEY, sequence_value BIGINT NOT NULL)");
             statement.executeUpdate("CREATE TABLE sec_cli_sessions (token_hash CHAR(64) PRIMARY KEY, user_id BIGINT NOT NULL, expires_at BIGINT NOT NULL)");
             statement.executeUpdate("CREATE TABLE sec_login_attempts (attempt_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, user_id BIGINT NOT NULL, failed_at BIGINT NOT NULL)");
             statement.executeUpdate("CREATE TABLE sec_login_lockouts (user_id BIGINT PRIMARY KEY, locked_until BIGINT NOT NULL)");
             statement.executeUpdate("CREATE INDEX sec_cli_sessions_user_id_idx ON sec_cli_sessions(user_id)");
-            statement.executeUpdate("CREATE TABLE sec_audit_events (event_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, occurred_at BIGINT NOT NULL, principal VARCHAR(255) NOT NULL, action VARCHAR(100) NOT NULL, target VARCHAR(1024) NOT NULL, outcome VARCHAR(16) NOT NULL)");
+            statement.executeUpdate("CREATE TABLE sec_audit_events (event_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, occurred_at BIGINT NOT NULL, principal VARCHAR(255) NOT NULL, action VARCHAR(100) NOT NULL, target VARCHAR(1024) NOT NULL, outcome VARCHAR(16) NOT NULL, details VARCHAR(2048) NOT NULL DEFAULT '')");
             statement.executeUpdate("CREATE TABLE sec_schema_version (singleton BOOLEAN PRIMARY KEY CHECK (singleton), version INTEGER NOT NULL)");
         }
         try (Statement statement = connection.createStatement()) {
@@ -276,7 +286,7 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     }
 
     private static void migrateSchema(Connection connection, int fromVersion) throws SQLException {
-        if (fromVersion < 1 || fromVersion > 4) {
+        if (fromVersion < 1 || fromVersion > 5) {
             throw new IllegalStateException("No PostgreSQL security schema migration from version " + fromVersion);
         }
         try (Statement statement = connection.createStatement()) {
@@ -294,6 +304,10 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
             }
             if (fromVersion == 4) {
                 statement.executeUpdate("CREATE TABLE sec_allowed_authorities (target_type VARCHAR(512) NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, PRIMARY KEY (target_type, authority_type, authority_id))");
+            }
+            if (fromVersion == 5) {
+                createGrantableAuthoritiesTables(statement);
+                statement.executeUpdate("ALTER TABLE sec_audit_events ADD COLUMN details VARCHAR(2048) NOT NULL DEFAULT ''");
             }
         }
         try (PreparedStatement statement = connection.prepareStatement(
@@ -337,7 +351,11 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
                 ? withoutLoginAttemptTables(SCHEMA_COLUMNS)
                 : SCHEMA_COLUMNS;
         Map<String, List<String>> schema = version < 4 ? withoutAuditTable(columns) : columns;
-        return version < 5 ? withoutAllowedAuthoritiesTable(schema) : schema;
+        Map<String, List<String>> allowedSchema = version < 5 ? withoutAllowedAuthoritiesTable(schema) : schema;
+        Map<String, List<String>> grantableSchema = version < 6
+                ? withoutGrantableAuthoritiesTables(allowedSchema)
+                : allowedSchema;
+        return version < 6 ? withoutAuditDetailsColumn(grantableSchema) : grantableSchema;
     }
 
     private static Map<String, Map<String, String>> schemaColumnTypes(int version) {
@@ -345,7 +363,11 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
                 ? withoutLoginAttemptTables(SCHEMA_COLUMN_TYPES)
                 : SCHEMA_COLUMN_TYPES;
         Map<String, Map<String, String>> schema = version < 4 ? withoutAuditTable(types) : types;
-        return version < 5 ? withoutAllowedAuthoritiesTable(schema) : schema;
+        Map<String, Map<String, String>> allowedSchema = version < 5 ? withoutAllowedAuthoritiesTable(schema) : schema;
+        Map<String, Map<String, String>> grantableSchema = version < 6
+                ? withoutGrantableAuthoritiesTables(allowedSchema)
+                : allowedSchema;
+        return version < 6 ? withoutAuditDetailsTypes(grantableSchema) : grantableSchema;
     }
 
     private static Map<String, List<String>> schemaPrimaryKeys(int version) {
@@ -353,7 +375,8 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
                 ? withoutLoginAttemptTables(SCHEMA_PRIMARY_KEYS)
                 : SCHEMA_PRIMARY_KEYS;
         Map<String, List<String>> schema = version < 4 ? withoutAuditTable(keys) : keys;
-        return version < 5 ? withoutAllowedAuthoritiesTable(schema) : schema;
+        Map<String, List<String>> allowedSchema = version < 5 ? withoutAllowedAuthoritiesTable(schema) : schema;
+        return version < 6 ? withoutGrantableAuthoritiesTables(allowedSchema) : allowedSchema;
     }
 
     private static <T> Map<String, T> withoutLoginAttemptTables(Map<String, T> source) {
@@ -376,6 +399,39 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
         Map<String, T> result = new LinkedHashMap<>(source);
         result.remove("sec_allowed_authorities");
         return result;
+    }
+
+    private static <T> Map<String, T> withoutGrantableAuthoritiesTables(Map<String, T> source) {
+        Map<String, T> result = new LinkedHashMap<>(source);
+        result.remove("sec_grantable_holders");
+        result.remove("sec_grantable_authorities");
+        return result;
+    }
+
+    private static Map<String, List<String>> withoutAuditDetailsColumn(Map<String, List<String>> source) {
+        Map<String, List<String>> result = new LinkedHashMap<>(source);
+        List<String> auditColumns = result.get("sec_audit_events");
+        if (auditColumns != null) {
+            result.put("sec_audit_events", auditColumns.stream().filter(column -> !"details".equals(column)).toList());
+        }
+        return result;
+    }
+
+    private static Map<String, Map<String, String>> withoutAuditDetailsTypes(
+            Map<String, Map<String, String>> source) {
+        Map<String, Map<String, String>> result = new LinkedHashMap<>(source);
+        Map<String, String> auditTypes = result.get("sec_audit_events");
+        if (auditTypes != null) {
+            Map<String, String> columns = new LinkedHashMap<>(auditTypes);
+            columns.remove("details");
+            result.put("sec_audit_events", Map.copyOf(columns));
+        }
+        return result;
+    }
+
+    private static void createGrantableAuthoritiesTables(Statement statement) throws SQLException {
+        statement.executeUpdate("CREATE TABLE sec_grantable_holders (role_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL, PRIMARY KEY (role_id, target_type))");
+        statement.executeUpdate("CREATE TABLE sec_grantable_authorities (role_id BIGINT NOT NULL, target_type VARCHAR(512) NOT NULL, authority_type VARCHAR(16) NOT NULL, authority_id BIGINT NOT NULL, PRIMARY KEY (role_id, target_type, authority_type, authority_id), FOREIGN KEY (role_id, target_type) REFERENCES sec_grantable_holders(role_id, target_type) ON DELETE CASCADE)");
     }
 
     private static void validateColumnDefinitions(
@@ -643,12 +699,13 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
 
     private static void insertAuditEvent(Connection connection, AuditEvent event) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO sec_audit_events(occurred_at, principal, action, target, outcome) VALUES (?, ?, ?, ?, ?)")) {
+                "INSERT INTO sec_audit_events(occurred_at, principal, action, target, outcome, details) VALUES (?, ?, ?, ?, ?, ?)")) {
             statement.setLong(1, event.timestamp());
             statement.setString(2, bounded(Objects.requireNonNullElse(event.principal(), "-"), 255));
             statement.setString(3, bounded(event.action(), 100));
             statement.setString(4, bounded(Objects.requireNonNullElse(event.target(), "-"), 1024));
             statement.setString(5, event.outcome().name());
+            statement.setString(6, bounded(event.details(), 2048));
             statement.executeUpdate();
         }
     }
@@ -954,6 +1011,88 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
     }
 
     @Override
+    public Map<RoleId, Set<AuthorityId>> findGrantableAuthorities(String typeId) {
+        Objects.requireNonNull(typeId, "typeId must not be null");
+        return withConnection(connection -> {
+            Map<RoleId, Set<AuthorityId>> result = new LinkedHashMap<>();
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT holders.role_id, authorities.authority_type, authorities.authority_id "
+                            + "FROM sec_grantable_holders holders LEFT JOIN sec_grantable_authorities authorities "
+                            + "ON authorities.role_id = holders.role_id AND authorities.target_type = holders.target_type "
+                            + "WHERE holders.target_type = ? ORDER BY holders.role_id, authorities.authority_type, authorities.authority_id")) {
+                statement.setString(1, typeId);
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        RoleId holderId = new RoleId(rows.getLong("role_id"));
+                        Set<AuthorityId> authorities = result.computeIfAbsent(holderId, ignored -> new java.util.LinkedHashSet<>());
+                        String authorityType = rows.getString("authority_type");
+                        if (authorityType != null) {
+                            authorities.add(new AuthorityId(AuthorityType.valueOf(authorityType),
+                                    rows.getLong("authority_id")));
+                        }
+                    }
+                }
+            }
+            Map<RoleId, Set<AuthorityId>> immutable = new LinkedHashMap<>();
+            result.forEach((holder, authorities) -> immutable.put(holder, Set.copyOf(authorities)));
+            return Map.copyOf(immutable);
+        });
+    }
+
+    @Override
+    public void setGrantableAuthorities(RoleId holderRoleId, String typeId, Set<AuthorityId> authorityIds) {
+        Objects.requireNonNull(holderRoleId, "holderRoleId must not be null");
+        Objects.requireNonNull(typeId, "typeId must not be null");
+        Set<AuthorityId> exactAuthorities = Set.copyOf(authorityIds);
+        execute(() -> {
+            withConnection(connection -> {
+                try (PreparedStatement upsert = connection.prepareStatement(
+                        "INSERT INTO sec_grantable_holders(role_id, target_type) VALUES (?, ?) "
+                                + "ON CONFLICT (role_id, target_type) DO NOTHING")) {
+                    upsert.setLong(1, holderRoleId.value());
+                    upsert.setString(2, typeId);
+                    upsert.executeUpdate();
+                }
+                try (PreparedStatement delete = connection.prepareStatement(
+                        "DELETE FROM sec_grantable_authorities WHERE role_id = ? AND target_type = ?")) {
+                    delete.setLong(1, holderRoleId.value());
+                    delete.setString(2, typeId);
+                    delete.executeUpdate();
+                }
+                try (PreparedStatement insert = connection.prepareStatement(
+                        "INSERT INTO sec_grantable_authorities(role_id, target_type, authority_type, authority_id) "
+                                + "VALUES (?, ?, ?, ?)")) {
+                    for (AuthorityId authorityId : exactAuthorities) {
+                        insert.setLong(1, holderRoleId.value());
+                        insert.setString(2, typeId);
+                        insert.setString(3, authorityId.type().name());
+                        insert.setLong(4, authorityId.value());
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                }
+                return null;
+            });
+            return null;
+        });
+    }
+
+    @Override
+    public void clearGrantableAuthorities(RoleId holderRoleId, String typeId) {
+        Objects.requireNonNull(holderRoleId, "holderRoleId must not be null");
+        Objects.requireNonNull(typeId, "typeId must not be null");
+        withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM sec_grantable_holders WHERE role_id = ? AND target_type = ?")) {
+                statement.setLong(1, holderRoleId.value());
+                statement.setString(2, typeId);
+                statement.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    @Override
     public Permission save(Permission permission) {
         Objects.requireNonNull(permission, "permission must not be null");
         Binder values = statement -> {
@@ -1016,7 +1155,7 @@ public final class PostgresSecurityStore implements UserRepositoryPort, RightRep
         } else if (!id.typeId().equals(SecuritySystem.class.getName())) {
             businessObjects.resolve(id)
                     .filter(object -> SecuredObjectId.of(object).equals(id))
-                    .orElseThrow(() -> new IllegalArgumentException("Business object is not available: " + id));
+                    .orElseThrow(() -> new NotFoundException("BusinessObject", id));
         }
         try {
             update("INSERT INTO sec_targets(target_id, target_type) VALUES (?, ?)", statement -> {

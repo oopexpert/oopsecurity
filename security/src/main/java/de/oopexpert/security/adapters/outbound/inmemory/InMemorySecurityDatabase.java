@@ -24,6 +24,7 @@ public final class InMemorySecurityDatabase {
     private final Map<Long, Role> roles = new ConcurrentHashMap<>();
     private final Map<Long, Permission> permissions = new ConcurrentHashMap<>();
     private final Map<String, java.util.Set<AuthorityId>> allowedAuthorities = new ConcurrentHashMap<>();
+    private final Map<GrantableKey, java.util.Set<AuthorityId>> grantableAuthorities = new ConcurrentHashMap<>();
 
     private final AtomicLong userSequence = new AtomicLong();
     private final AtomicLong groupSequence = new AtomicLong();
@@ -38,6 +39,7 @@ public final class InMemorySecurityDatabase {
         List<Role> roleSnapshot = new ArrayList<>(roles.values());
         List<Permission> permissionSnapshot = new ArrayList<>(permissions.values());
         Map<String, java.util.Set<AuthorityId>> allowedAuthoritySnapshot = new LinkedHashMap<>(allowedAuthorities);
+        Map<GrantableKey, java.util.Set<AuthorityId>> grantableAuthoritySnapshot = new LinkedHashMap<>(grantableAuthorities);
 
         Map<User, UserState> userStates = new LinkedHashMap<>();
         userSnapshot.forEach(user -> userStates.put(
@@ -63,6 +65,7 @@ public final class InMemorySecurityDatabase {
                 rightStates,
                 roleStates,
                 allowedAuthoritySnapshot,
+                grantableAuthoritySnapshot,
                 userSequence.get(),
                 groupSequence.get(),
                 rightSequence.get(),
@@ -92,6 +95,8 @@ public final class InMemorySecurityDatabase {
         snapshot.permissions().forEach(permission -> permissions.put(permission.getId().value(), permission));
         allowedAuthorities.clear();
         allowedAuthorities.putAll(snapshot.allowedAuthorities());
+        grantableAuthorities.clear();
+        grantableAuthorities.putAll(snapshot.grantableAuthorities());
         userSequence.set(snapshot.userSequence());
         groupSequence.set(snapshot.groupSequence());
         rightSequence.set(snapshot.rightSequence());
@@ -110,6 +115,7 @@ public final class InMemorySecurityDatabase {
             Map<Right, RightState> rightStates,
             Map<Role, RoleState> roleStates,
             Map<String, java.util.Set<AuthorityId>> allowedAuthorities,
+            Map<GrantableKey, java.util.Set<AuthorityId>> grantableAuthorities,
             long userSequence,
             long groupSequence,
             long rightSequence,
@@ -127,6 +133,15 @@ public final class InMemorySecurityDatabase {
     }
 
     record RoleState(String name, boolean deleted, List<AbstractRight> containedRights) {
+    }
+
+    record GrantableKey(long roleId, String typeId) {
+        GrantableKey {
+            if (roleId <= 0) {
+                throw new IllegalArgumentException("roleId must be positive");
+            }
+            java.util.Objects.requireNonNull(typeId, "typeId must not be null");
+        }
     }
 
     Map<Long, User> users() {
@@ -151,6 +166,10 @@ public final class InMemorySecurityDatabase {
 
     Map<String, java.util.Set<AuthorityId>> allowedAuthorities() {
         return allowedAuthorities;
+    }
+
+    Map<GrantableKey, java.util.Set<AuthorityId>> grantableAuthorities() {
+        return grantableAuthorities;
     }
 
     long nextUserId() {

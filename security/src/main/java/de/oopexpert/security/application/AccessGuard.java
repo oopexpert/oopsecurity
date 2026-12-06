@@ -17,6 +17,8 @@ import de.oopexpert.security.ports.outbound.UserRepositoryPort;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Zentraler Zugriffsschutz der Sicherheitsverwaltung: ermittelt den angemeldeten Benutzer aus der Session,
@@ -91,6 +93,41 @@ public final class AccessGuard {
         require(action, target, Objects.requireNonNull(administratorTarget, "administratorTarget must not be null"));
     }
 
+    public void requireOnTarget(SecurityAction action, SecuredObjectId rootTarget, SecuredObjectId target) {
+        requireOnTarget(action, rootTarget, target, null);
+    }
+
+    /**
+     * Zielbezogene Pruefung: erlaubt nur, wenn die Aktion exakt auf {@code target} besessen wird (keine Vererbung,
+     * kein Wurzelrecht) und das Ziel - falls ein Praedikat angegeben ist - existiert. Das Praedikat wird erst nach
+     * positiver Rechtepruefung aufgerufen. Schreibt genau ein Entscheidungsereignis mit dem geprueften Ziel
+     * ({@code rootTarget}, wenn kein Ziel bekannt oder niemand angemeldet ist) und wirft bei Verweigerung stets
+     * dieselbe {@link AccessDeniedException}, damit weder Existenz noch Fremdbesitz erkennbar werden.
+     */
+    public void requireOnTarget(
+            SecurityAction action,
+            SecuredObjectId rootTarget,
+            SecuredObjectId target,
+            Predicate<SecuredObjectId> targetExists) {
+        Objects.requireNonNull(action, "action must not be null");
+        Objects.requireNonNull(rootTarget, "rootTarget must not be null");
+        User user;
+        try {
+            user = principal();
+        } catch (NotAuthenticatedException | PasswordChangeRequiredException e) {
+            record(null, action, rootTarget, AuditEvent.Outcome.DENIED);
+            throw e;
+        }
+        boolean permitted = target != null
+                && check(user, action, target)
+                && (targetExists == null || targetExists.test(target));
+        record(user, action, target == null ? rootTarget : target,
+                permitted ? AuditEvent.Outcome.ALLOWED : AuditEvent.Outcome.DENIED);
+        if (!permitted) {
+            throw new AccessDeniedException(action.name());
+        }
+    }
+
     /** Requires administrator status specifically, regardless of separately granted action rights. */
     public void requireAdministrator(SecurityAction action, SecuredObjectId rootTarget) {
         Objects.requireNonNull(action, "action must not be null");
@@ -143,6 +180,14 @@ public final class AccessGuard {
         Objects.requireNonNull(action, "action must not be null");
         Objects.requireNonNull(target, "target must not be null");
         return check(principal(), action, target);
+    }
+
+    /** Returns the targets on which the authenticated principal holds the action, without auditing. */
+    public Set<SecuredObjectId> permittedTargets(SecurityAction action) {
+        Objects.requireNonNull(action, "action must not be null");
+        User user = principal();
+        return policy.permittedTargets(
+                user, action, permissionRepository.findAll(), userRepository.findAllGroups());
     }
 
     public boolean isPermittedOrAdministrator(

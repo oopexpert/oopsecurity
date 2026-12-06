@@ -208,4 +208,46 @@ class SecurityCliTest {
                         de.oopexpert.security.domain.model.ids.AuthorityId.of(new de.oopexpert.security.domain.model.ids.RightId(4)),
                         de.oopexpert.security.domain.model.ids.AuthorityId.of(new de.oopexpert.security.domain.model.ids.RoleId(7)))));
     }
+
+    @Test
+    void grantableAuthoritiesCommandSetsAndClearsHolderConfiguration() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        new SecurityCli(useCase, ROOT).run(new Scanner(
+                "grantable-authorities example.Document set 7 role 8 right 4\n"
+                        + "grantable-authorities example.Document clear 7\nquit\n"), output);
+
+        verify(useCase).setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                new de.oopexpert.security.domain.model.ids.RoleId(7), "example.Document", java.util.Set.of(
+                        de.oopexpert.security.domain.model.ids.AuthorityId.of(
+                                new de.oopexpert.security.domain.model.ids.RoleId(8)),
+                        de.oopexpert.security.domain.model.ids.AuthorityId.of(
+                                new de.oopexpert.security.domain.model.ids.RightId(4)))));
+        verify(useCase).clearGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand(
+                new de.oopexpert.security.domain.model.ids.RoleId(7), "example.Document"));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("Vergabegrenze gespeichert"));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("Vergabegrenze entfernt"));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("grantable-authorities"));
+    }
+
+    @Test
+    void grantableAuthoritiesCommandListsConfigurations() {
+        SecurityUseCase useCase = mock(SecurityUseCase.class);
+        when(useCase.getGrantableAuthorities("example.Document")).thenReturn(List.of(
+                new de.oopexpert.security.ports.inbound.view.GrantableAuthoritiesView(
+                        new de.oopexpert.security.domain.model.ids.RoleId(7), "Manager", "example.Document",
+                        List.of(new de.oopexpert.security.ports.inbound.view.AllowedAuthorityView(
+                                de.oopexpert.security.domain.model.ids.AuthorityId.of(
+                                        new de.oopexpert.security.domain.model.ids.RightId(4)), "INSPECT")))));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+        new SecurityCli(useCase, ROOT).run(new Scanner("grantable-authorities example.Document list\nquit\n"), output);
+
+        verify(useCase).getGrantableAuthorities("example.Document");
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("Rolle Manager id=7"));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("name=INSPECT"));
+    }
 }

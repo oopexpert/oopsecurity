@@ -17,6 +17,8 @@ import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.Role;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.ids.PermissionId;
+import de.oopexpert.security.domain.model.ids.AuthorityId;
+import de.oopexpert.security.domain.model.ids.RoleId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
 
 import org.junit.jupiter.api.Test;
@@ -116,6 +118,26 @@ class InMemoryUnitOfWorkTest {
         assertTrue(users.findGroupByName("transient").isEmpty());
         assertTrue(registry.resolve(SecuredObjectId.of(transientGroup[0])).isEmpty());
         assertEquals(2, ids.nextGroupId().value());
+    }
+
+    @Test
+    void rollbackRestoresGrantableAuthorityConfiguration() {
+        InMemorySecurityDatabase database = new InMemorySecurityDatabase();
+        InMemoryGrantableAuthorities grantable = new InMemoryGrantableAuthorities(database);
+        InMemoryUnitOfWork unitOfWork = new InMemoryUnitOfWork(database, new InMemorySecuredObjectRegistry());
+        RoleId manager = new RoleId(1);
+        AuthorityId inspector = AuthorityId.of(new de.oopexpert.security.domain.model.ids.RoleId(2));
+        AuthorityId auditor = AuthorityId.of(new de.oopexpert.security.domain.model.ids.RoleId(3));
+        grantable.setGrantableAuthorities(manager, "Client", java.util.Set.of(inspector));
+
+        assertThrows(IllegalStateException.class, () -> unitOfWork.execute(() -> {
+            grantable.setGrantableAuthorities(manager, "Client", java.util.Set.of(auditor));
+            grantable.setGrantableAuthorities(new RoleId(4), "Client", java.util.Set.of());
+            throw new IllegalStateException("rollback");
+        }));
+
+        assertEquals(java.util.Map.of(manager, java.util.Set.of(inspector)),
+                grantable.findGrantableAuthorities("Client"));
     }
 
     @Test

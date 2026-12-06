@@ -18,6 +18,7 @@ import de.oopexpert.security.domain.service.SubjectHierarchyResolver;
 import de.oopexpert.security.domain.service.UserValidation;
 import de.oopexpert.security.ports.outbound.AuditPort;
 import de.oopexpert.security.ports.outbound.AllowedAuthoritiesPort;
+import de.oopexpert.security.ports.outbound.GrantableAuthoritiesPort;
 import de.oopexpert.security.ports.outbound.ClockPort;
 import de.oopexpert.security.ports.outbound.IdGeneratorPort;
 import de.oopexpert.security.ports.outbound.LoginAttemptTrackerPort;
@@ -31,6 +32,7 @@ import de.oopexpert.security.ports.outbound.UserRepositoryPort;
 import de.oopexpert.security.ports.outbound.UnitOfWorkPort;
 
 import java.util.Set;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -45,6 +47,7 @@ final class ServiceHarness {
     final RightRepositoryPort rightRepository = mock(RightRepositoryPort.class);
     final PermissionRepositoryPort permissionRepository = mock(PermissionRepositoryPort.class);
     final AllowedAuthoritiesPort allowedAuthorities = mock(AllowedAuthoritiesPort.class);
+    final GrantableAuthoritiesPort grantableAuthorities = mock(GrantableAuthoritiesPort.class);
     final SecuredObjectResolverPort securedObjectResolver = mock(SecuredObjectResolverPort.class);
     final PasswordHasherPort passwordHasher = mock(PasswordHasherPort.class);
     final IdGeneratorPort idGenerator = mock(IdGeneratorPort.class);
@@ -88,12 +91,14 @@ final class ServiceHarness {
         when(guard.authenticatedUser()).thenReturn(principal);
         when(guard.isPermitted(any(), any())).thenReturn(true);
         when(guard.isPermittedOrAdministrator(any(), any(), any())).thenReturn(true);
+        when(grantableAuthorities.findGrantableAuthorities(anyString())).thenReturn(Map.of());
         when(clock.currentTimeMillis()).thenReturn(1_000L);
         return new SecurityApplicationService(
             userRepository,
             rightRepository,
             permissionRepository,
             allowedAuthorities,
+            grantableAuthorities,
             securedObjectResolver,
             passwordHasher,
             idGenerator,

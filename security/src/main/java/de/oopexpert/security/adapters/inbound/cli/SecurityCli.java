@@ -36,6 +36,8 @@ import de.oopexpert.security.ports.inbound.command.UnregisterSecuredObjectComman
 import de.oopexpert.security.ports.inbound.command.UpdateUserCommand;
 import de.oopexpert.security.ports.inbound.command.RevokeUserCliSessionsCommand;
 import de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand;
+import de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand;
+import de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand;
 import de.oopexpert.security.ports.inbound.view.GroupView;
 import de.oopexpert.security.ports.inbound.view.PermissionView;
 import de.oopexpert.security.ports.inbound.view.RightView;
@@ -43,6 +45,7 @@ import de.oopexpert.security.ports.inbound.view.RoleView;
 import de.oopexpert.security.ports.inbound.view.UserView;
 import de.oopexpert.security.ports.inbound.view.RevokedUserCliSessionsView;
 import de.oopexpert.security.ports.inbound.view.AllowedAuthorityView;
+import de.oopexpert.security.ports.inbound.view.GrantableAuthoritiesView;
 import de.oopexpert.security.ports.outbound.SessionTokenPort;
 
 import java.io.PrintStream;
@@ -210,7 +213,7 @@ public final class SecurityCli {
                         "create-right", "rename-right", "delete-right", "create-role", "rename-role",
                         "delete-role", "add-right", "remove-right", "register-object", "unregister-object",
                         "grant", "revoke", "permissions", "effective", "check", "login", "passwd",
-                        "revoke-user-sessions", "allowed-authorities", "logout", "whoami", "config", "help", "quit"));
+                        "revoke-user-sessions", "allowed-authorities", "grantable-authorities", "logout", "whoami", "config", "help", "quit"));
             }
             case "users" -> printUsers(output);
             case "groups" -> printGroups(output);
@@ -241,6 +244,7 @@ public final class SecurityCli {
             case "effective" -> printEffectivePermissions(parts, output);
             case "check" -> check(parts, output);
             case "allowed-authorities" -> allowedAuthorities(parts, output);
+            case "grantable-authorities" -> grantableAuthorities(parts, output);
             case "login" -> login(parts, scanner, output);
             case "passwd" -> changePassword(parts, scanner, output);
             case "logout" -> logout(output);
@@ -519,6 +523,54 @@ public final class SecurityCli {
         }
     }
 
+    private void grantableAuthorities(String[] parts, PrintStream output) {
+        requireArgs(parts, 2, "grantable-authorities <typeId> [list|set <roleId> [right|role <authorityId> ...]|clear <roleId>]");
+        if (parts.length == 2 || (parts.length == 3 && "list".equalsIgnoreCase(parts[2]))) {
+            if (parts.length == 3) {
+                requireExactArgs(parts, 3, "grantable-authorities <typeId> list");
+            }
+            printGrantableAuthorities(parts[1], output);
+            return;
+        }
+        if ("clear".equalsIgnoreCase(parts[2])) {
+            requireExactArgs(parts, 4, "grantable-authorities <typeId> clear <roleId>");
+            long roleId = parseLong(parts[3]);
+            useCase.clearGrantableAuthorities(new ClearGrantableAuthoritiesCommand(new RoleId(roleId), parts[1]));
+            lastResult = java.util.Map.of("typeId", parts[1], "roleId", roleId, "cleared", true);
+            output.println("Vergabegrenze entfernt.");
+            return;
+        }
+        if (!"set".equalsIgnoreCase(parts[2])) {
+            throw new IllegalArgumentException("Verwende 'list', 'set' oder 'clear' fuer grantable-authorities.");
+        }
+        requireArgs(parts, 4, "grantable-authorities <typeId> set <roleId> [right|role <authorityId> ...]");
+        long roleId = parseLong(parts[3]);
+        int firstPair = 4;
+        if ((parts.length - firstPair) % 2 != 0) {
+            throw new IllegalArgumentException("Autoritaeten muessen als Typ-ID-Paare angegeben werden.");
+        }
+        java.util.Set<AuthorityId> authorityIds = new java.util.LinkedHashSet<>();
+        for (int index = firstPair; index < parts.length; index += 2) {
+            authorityIds.add(parseAuthority(parts[index], parts[index + 1]));
+        }
+        useCase.setGrantableAuthorities(new SetGrantableAuthoritiesCommand(
+                new RoleId(roleId), parts[1], authorityIds));
+        lastResult = java.util.Map.of("typeId", parts[1], "roleId", roleId, "authorityIds", authorityIds);
+        output.println("Vergabegrenze gespeichert.");
+    }
+
+    private void printGrantableAuthorities(String typeId, PrintStream output) {
+        List<GrantableAuthoritiesView> configurations = useCase.getGrantableAuthorities(typeId);
+        lastResult = java.util.Map.of("typeId", typeId, "configurations", configurations);
+        for (GrantableAuthoritiesView configuration : configurations) {
+            output.printf("Rolle %s id=%d:%n", configuration.holderRoleName(), configuration.holderRoleId().value());
+            for (AllowedAuthorityView authority : configuration.authorities()) {
+                output.printf("  %s id=%d name=%s%n", authority.authorityId().type().name().toLowerCase(Locale.ROOT),
+                        authority.authorityId().value(), authority.name());
+            }
+        }
+    }
+
     private void revoke(String[] parts, PrintStream output) {
         requireArgs(parts, 2, "revoke <permissionId>");
         PermissionId id = new PermissionId(parseLong(parts[1]));
@@ -748,6 +800,7 @@ public final class SecurityCli {
                   register-object <id> <typeId>
                   unregister-object <id> <typeId>
                   allowed-authorities <typeId> [set [right|role <authorityId> ...]]
+                  grantable-authorities <typeId> [list|set <roleId> [right|role <authorityId> ...]|clear <roleId>]
                   grant <user|group> <subjectId> <right|role> <authorityId> [targetId targetType]
                   revoke <permissionId>
                   permissions <user|group> <subjectId>

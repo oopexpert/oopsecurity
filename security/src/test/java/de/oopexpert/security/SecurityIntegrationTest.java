@@ -1,6 +1,7 @@
 package de.oopexpert.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,6 +29,7 @@ import de.oopexpert.security.domain.model.Group;
 import de.oopexpert.security.domain.model.LoginSession;
 import de.oopexpert.security.domain.model.AbstractRight;
 import de.oopexpert.security.domain.model.AbstractUser;
+import de.oopexpert.security.domain.model.AuditEvent;
 import de.oopexpert.security.domain.model.Permission;
 import de.oopexpert.security.domain.model.Right;
 import de.oopexpert.security.domain.model.SecuredObject;
@@ -36,6 +38,7 @@ import de.oopexpert.security.domain.model.SecurityDefaults;
 import de.oopexpert.security.domain.model.SecuritySystem;
 import de.oopexpert.security.domain.model.User;
 import de.oopexpert.security.domain.model.exception.AccessDeniedException;
+import de.oopexpert.security.domain.model.exception.AuthorityNotAllowedForTypeException;
 import de.oopexpert.security.domain.model.exception.DomainInvariantException;
 import de.oopexpert.security.domain.model.exception.LastAdminDeleteException;
 import de.oopexpert.security.domain.model.exception.LastAdminRightRevokeException;
@@ -50,6 +53,8 @@ import de.oopexpert.security.domain.model.exception.ValidationException;
 import de.oopexpert.security.domain.model.ids.AuthorityId;
 import de.oopexpert.security.domain.model.ids.PermissionId;
 import de.oopexpert.security.domain.model.ids.SecuredObjectId;
+import de.oopexpert.security.domain.model.ids.SubjectId;
+import de.oopexpert.security.domain.model.ids.UserId;
 import de.oopexpert.security.domain.service.AdministrationPolicy;
 import de.oopexpert.security.domain.service.AuthorizationPolicy;
 import de.oopexpert.security.domain.service.RightHierarchyResolver;
@@ -357,6 +362,7 @@ class SecurityIntegrationTest {
                 rights,
                 permissions,
                 new InMemoryAllowedAuthorities(database),
+                new de.oopexpert.security.adapters.outbound.inmemory.InMemoryGrantableAuthorities(database),
                 registry,
                 hasher,
                 ids,
@@ -409,6 +415,56 @@ class SecurityIntegrationTest {
         assertSame(rootPermission, permissions.findById(rootPermission.getId()).orElseThrow());
         assertSame(team, registry.resolve(team.securedObjectId()).orElseThrow());
         assertTrue(users.findAllGroups().contains(team));
+    }
+
+    @Test
+    void grantAndRevokePublishSuccessAuditAfterTheirGuardDecision() {
+        List<AuditEvent> events = new java.util.ArrayList<>();
+        SecurityAssembly assembly = SecurityAssembly.create(SecurityConfig.defaults()
+                .withPasswordHasher(new FastPasswordHasher())
+                .withInitialAdminPassword(INITIAL_PASSWORD), events::add);
+        SecurityUseCase useCase = assembly.useCase();
+        useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, INITIAL_PASSWORD));
+        useCase.changeOwnPassword(new ChangeOwnPasswordCommand(INITIAL_PASSWORD, ADMIN_PASSWORD));
+        UserView subject = useCase.createUser(new CreateUserCommand("audit_subject", USER_PASSWORD));
+        RightView authority = useCase.createRight(new CreateRightCommand("AUDIT_READ"));
+        useCase.setAllowedAuthorities(new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(
+                assembly.rootTarget().typeId(), java.util.Set.of(authority.authorityId())));
+        events.clear();
+
+        PermissionView permission = useCase.grantPermission(new GrantPermissionCommand(
+                subject.subjectId(), authority.authorityId(), assembly.rootTarget()));
+        useCase.revokePermission(permission.id());
+
+        List<AuditEvent> permissionEvents = events.stream()
+                .filter(event -> SecurityAction.PERMISSION_GRANT.name().equals(event.action())
+                        || SecurityAction.PERMISSION_REVOKE.name().equals(event.action()))
+                .toList();
+        assertEquals(4, permissionEvents.size());
+        assertEquals(AuditEvent.Outcome.ALLOWED, permissionEvents.get(0).outcome());
+        assertPermissionSuccess(permissionEvents.get(1), SecurityAction.PERMISSION_GRANT,
+                subject.subjectId().value(), subject.name(), authority.authorityId().value(), authority.name(),
+                assembly.rootTarget());
+        assertEquals(AuditEvent.Outcome.ALLOWED, permissionEvents.get(2).outcome());
+        assertPermissionSuccess(permissionEvents.get(3), SecurityAction.PERMISSION_REVOKE,
+                subject.subjectId().value(), subject.name(), authority.authorityId().value(), authority.name(),
+                assembly.rootTarget());
+    }
+
+    private static void assertPermissionSuccess(
+            AuditEvent event,
+            SecurityAction action,
+            long subjectId,
+            String subject,
+            long authorityId,
+            String authority,
+            SecuredObjectId target) {
+        assertEquals(action.name(), event.action());
+        assertEquals(SecurityDefaults.ADMIN_USERNAME, event.principal());
+        assertEquals(target.typeId() + "#" + target.id(), event.target());
+        assertEquals(AuditEvent.Outcome.SUCCESS, event.outcome());
+        assertEquals("subject=USER#" + subjectId + " " + subject + "; authority=RIGHT#" + authorityId + " "
+                + authority, event.details());
     }
 
     @Test
@@ -542,6 +598,11 @@ class SecurityIntegrationTest {
         List<String> rightNames = useCase.getRights().stream().map(RightView::name).toList();
         for (SecurityAction action : SecurityAction.values()) {
             assertTrue(rightNames.contains(action.rightName()), action.rightName());
+        }
+        for (SecurityAction action : List.of(SecurityAction.GRANTABLE_AUTHORITIES_READ,
+                SecurityAction.GRANTABLE_AUTHORITIES_SET, SecurityAction.GRANTABLE_AUTHORITIES_CLEAR)) {
+            assertTrue(admin.containedRights().contains(rightNamed(useCase, action.rightName()).authorityId()),
+                    action.rightName());
         }
         assertTrue(rightNames.contains(SecurityDefaults.ADMIN_RIGHT_NAME));
     }
@@ -958,7 +1019,495 @@ class SecurityIntegrationTest {
         assertThrows(NotAuthenticatedException.class, () -> useCase.getUsers());
     }
 
+    // ---- Zielbezogenes Vergeben und Entziehen (Maria = Manager@C1, Walter = Wurzelrecht, Admin, Anonym) ----
+
+    @Test
+    void managerGrantsAndRevokesInspectorOnOwnClient() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        login(useCase, "maria");
+
+        PermissionView granted = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+
+        assertEquals(f.u1().subjectId(), granted.subjectId());
+        assertEquals(f.inspector().authorityId(), granted.authorityId());
+        assertEquals(f.c1(), granted.target());
+        loginAdmin(useCase);
+        assertTrue(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+
+        login(useCase, "maria");
+        useCase.revokePermission(granted.id());
+
+        loginAdmin(useCase);
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+    }
+
+    @Test
+    void managerCanGrantViaGroupMembershipAndRepeatedGrantIsIdempotent() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        UserView nina = useCase.createUser(new CreateUserCommand("nina", USER_PASSWORD));
+        GroupView managers = useCase.createGroup(new CreateGroupCommand("managers"));
+        useCase.addMember(new AddMemberCommand(managers.id(), nina.subjectId()));
+        grant(useCase, new GrantPermissionCommand(managers.subjectId(), f.manager().authorityId(), f.c1()));
+        long grantEventsBefore = countPermissionAuditEvents(f.auditEvents(), SecurityAction.PERMISSION_GRANT);
+        login(useCase, "nina");
+
+        PermissionView first = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        PermissionView second = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+
+        assertEquals(first.id(), second.id());
+        assertEquals(grantEventsBefore + 1,
+                countPermissionAuditEvents(f.auditEvents(), SecurityAction.PERMISSION_GRANT));
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c2())));
+    }
+
+    @Test
+    void managerCannotGrantOrRevokeOnForeignClient() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of(f.inspector().authorityId())));
+        PermissionView foreign = grant(useCase,
+                new GrantPermissionCommand(f.u2().subjectId(), f.inspector().authorityId(), f.c2()));
+        login(useCase, "maria");
+
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c2())));
+        assertThrows(AccessDeniedException.class, () -> useCase.revokePermission(foreign.id()));
+
+        loginAdmin(useCase);
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c2()));
+        assertTrue(useCase.hasPermission(f.u2().subjectId(), f.inspector().authorityId(), f.c2()));
+    }
+
+    @Test
+    void managerRightOnClientDoesNotExtendToOtherObjectsOfTheSameType() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        login(useCase, "maria");
+
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1Inspection())));
+
+        loginAdmin(useCase);
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1Inspection()));
+    }
+
+    @Test
+    void managerCannotGrantOrRevokeOnRoot() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        PermissionView rootPermission = grant(useCase,
+                new GrantPermissionCommand(f.u2().subjectId(), f.observer().authorityId(), f.root()));
+        login(useCase, "maria");
+
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.observer().authorityId(), f.root())));
+        assertThrows(AccessDeniedException.class, () -> useCase.revokePermission(rootPermission.id()));
+
+        loginAdmin(useCase);
+        assertTrue(useCase.hasPermission(f.u2().subjectId(), f.observer().authorityId(), f.root()));
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.observer().authorityId(), f.root()));
+    }
+
+    @Test
+    void managerCannotGrantAdministratorRoleOnOwnClient() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        AuthorityId administrator = useCase.getRolesAsMap().get(SecurityDefaults.ADMIN_ROLE_NAME).authorityId();
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of(f.inspector().authorityId())));
+        login(useCase, "maria");
+
+        assertThrows(AuthorityNotAllowedForTypeException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.maria().subjectId(), administrator, f.c1())));
+
+        loginAdmin(useCase);
+        allowForType(useCase, f.c1().typeId(), administrator);
+        login(useCase, "maria");
+
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.maria().subjectId(), administrator, f.c1())));
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), administrator, f.c1())));
+
+        loginAdmin(useCase);
+        assertFalse(useCase.hasPermission(f.maria().subjectId(), administrator, f.c1()));
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), administrator, f.c1()));
+    }
+
+    @Test
+    void managerCannotGrantRoleWithRightOutsideOwnRightsNorConfirmExistingGrantOfIt() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        RoleView special = specialRole(useCase);
+        PermissionView existing = grant(useCase,
+                new GrantPermissionCommand(f.u1().subjectId(), special.authorityId(), f.c1()));
+        login(useCase, "maria");
+
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u2().subjectId(), special.authorityId(), f.c1())));
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), special.authorityId(), f.c1())));
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.revokePermission(existing.id()));
+
+        loginAdmin(useCase);
+        assertFalse(useCase.hasPermission(f.u2().subjectId(), special.authorityId(), f.c1()));
+        assertTrue(useCase.hasPermission(f.u1().subjectId(), special.authorityId(), f.c1()));
+    }
+
+    @Test
+    void managerRepeatedGrantOfForeignClientPermissionIsDeniedInsteadOfReturningIt() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        grant(useCase, new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c2()));
+        login(useCase, "maria");
+
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c2())));
+    }
+
+    @Test
+    void managerGetsAccessDeniedForUnregisteredClientWhereWalterGetsNotFound() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        login(useCase, "maria");
+
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c9())));
+
+        login(useCase, "walter");
+
+        assertThrows(NotFoundException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c9())));
+    }
+
+    @Test
+    void managerGetsAccessDeniedForUnknownPermissionWhereWalterGetsNotFound() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        PermissionId unknown = new PermissionId(99_999);
+        login(useCase, "maria");
+
+        assertThrows(AccessDeniedException.class, () -> useCase.revokePermission(unknown));
+
+        login(useCase, "walter");
+
+        assertThrows(NotFoundException.class, () -> useCase.revokePermission(unknown));
+    }
+
+    @Test
+    void managerGetsNotFoundForUnknownSubjectOrAuthorityOnOwnClient() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        UserView ghost = useCase.createUser(new CreateUserCommand("ghost", USER_PASSWORD));
+        useCase.deleteUser(ghost.id());
+        RightView obsolete = useCase.createRight(new CreateRightCommand("OBSOLETE"));
+        useCase.deleteRight(new DeleteRightCommand(obsolete.id()));
+        login(useCase, "maria");
+
+        assertThrows(NotFoundException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(ghost.subjectId(), f.inspector().authorityId(), f.c1())));
+        assertThrows(NotFoundException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), obsolete.authorityId(), f.c1())));
+    }
+
+    @Test
+    void walterKeepsRootRightBehaviorOfVersion100() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        RoleView special = specialRole(useCase);
+        PermissionView existing = grant(useCase,
+                new GrantPermissionCommand(f.u2().subjectId(), special.authorityId(), f.c1()));
+        login(useCase, "walter");
+
+        PermissionView onC1 = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        PermissionView onC2 = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c2()));
+        PermissionView onRoot = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.observer().authorityId(), f.root()));
+
+        assertEquals(f.c1(), onC1.target());
+        assertEquals(f.c2(), onC2.target());
+        assertEquals(f.root(), onRoot.target());
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), special.authorityId(), f.c1())));
+        assertEquals(existing.id(), useCase.grantPermission(
+                new GrantPermissionCommand(f.u2().subjectId(), special.authorityId(), f.c1())).id());
+
+        useCase.revokePermission(onC1.id());
+        useCase.revokePermission(onC2.id());
+        useCase.revokePermission(onRoot.id());
+
+        loginAdmin(useCase);
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c2()));
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.observer().authorityId(), f.root()));
+    }
+
+    @Test
+    void walterStillCannotRevokeTheAdministratorPermissionBecauseOfEscalationCheck() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        PermissionView adminPermission = administratorPermissionOfSeedAdmin(useCase);
+        login(useCase, "walter");
+
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.revokePermission(adminPermission.id()));
+    }
+
+    @Test
+    void administratorGrantsWithoutEscalationCheckAndKeepsLastAdministratorProtection() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        RoleView special = specialRole(useCase);
+        PermissionView granted = grant(useCase,
+                new GrantPermissionCommand(f.u1().subjectId(), special.authorityId(), f.c1()));
+        PermissionView again = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), special.authorityId(), f.c1()));
+        PermissionView adminPermission = administratorPermissionOfSeedAdmin(useCase);
+
+        assertEquals(granted.id(), again.id());
+        assertThrows(LastAdminRightRevokeException.class, () -> useCase.revokePermission(adminPermission.id()));
+        useCase.revokePermission(granted.id());
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), special.authorityId(), f.c1()));
+    }
+
+    @Test
+    void anonymousCallerIsRejectedBeforeAnyLookup() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        PermissionView permission = grant(useCase,
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        useCase.logout();
+
+        assertThrows(NotAuthenticatedException.class,
+                () -> useCase.grantPermission(new GrantPermissionCommand(null, null, null)));
+        assertThrows(NotAuthenticatedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c9())));
+        assertThrows(NotAuthenticatedException.class, () -> useCase.revokePermission(null));
+        assertThrows(NotAuthenticatedException.class, () -> useCase.revokePermission(new PermissionId(99_999)));
+        assertThrows(NotAuthenticatedException.class, () -> useCase.revokePermission(permission.id()));
+
+        loginAdmin(useCase);
+        assertTrue(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+    }
+
+    @Test
+    void pendingPasswordChangeIsReportedBeforeAnyLookup() {
+        SecurityAssembly assembly = fastAssembly();
+        SecurityUseCase useCase = assembly.useCase();
+        useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, INITIAL_PASSWORD));
+
+        assertThrows(PasswordChangeRequiredException.class,
+                () -> useCase.grantPermission(new GrantPermissionCommand(null, null, null)));
+        assertThrows(PasswordChangeRequiredException.class, () -> useCase.revokePermission(new PermissionId(1)));
+    }
+
+    @Test
+    void removingTheClientOrTheManagerRemovesPermissionsAndEndsDelegation() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        PermissionView inspection = grant(useCase,
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        UserView otherManager = useCase.createUser(new CreateUserCommand("manuel", USER_PASSWORD));
+        PermissionView otherManagerPermission = grant(useCase,
+                new GrantPermissionCommand(otherManager.subjectId(), f.manager().authorityId(), f.c1()));
+
+        useCase.deleteUser(otherManager.id());
+
+        login(useCase, "walter");
+        assertThrows(NotFoundException.class, () -> useCase.revokePermission(otherManagerPermission.id()));
+
+        loginAdmin(useCase);
+        useCase.unregisterSecuredObject(new UnregisterSecuredObjectCommand(f.c1()));
+
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        assertFalse(useCase.hasPermission(f.maria().subjectId(), f.manager().authorityId(), f.c1()));
+        login(useCase, "maria");
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u2().subjectId(), f.inspector().authorityId(), f.c1())));
+        assertThrows(AccessDeniedException.class, () -> useCase.revokePermission(inspection.id()));
+    }
+
     // ---- Hilfsmethoden ----
+
+    /**
+     * Testfigur der zielbezogenen Delegation: Maria = Manager@C1, Walter = Grant/Revoke nur auf der Wurzel
+     * (plus Inspector auf C1/C2, damit seine Eskalationspruefung greifen kann). Angemeldet ist der Administrator.
+     */
+    private record DelegationFixture(
+            SecurityAssembly assembly,
+            SecurityUseCase useCase,
+            InMemoryAuditEventStore auditEvents,
+            SecuredObjectId root,
+            SecuredObjectId c1,
+            SecuredObjectId c2,
+            SecuredObjectId c1Inspection,
+            SecuredObjectId c9,
+            RoleView manager,
+            RoleView inspector,
+            RoleView observer,
+            UserView maria,
+            UserView walter,
+            UserView u1,
+            UserView u2) {
+    }
+
+    private static DelegationFixture delegationFixture() {
+        InMemoryAuditEventStore auditEvents = new InMemoryAuditEventStore();
+        SecurityAssembly assembly = SecurityAssembly.create(SecurityConfig.defaults()
+                .withPasswordHasher(new FastPasswordHasher())
+                .withInitialAdminPassword(INITIAL_PASSWORD)
+                .withBusinessObjectResolver(id -> java.util.Optional.ofNullable(TEST_BUSINESS_OBJECTS.get(id))),
+                auditEvents);
+        SecurityUseCase useCase = assembly.useCase();
+        useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, INITIAL_PASSWORD));
+        useCase.changeOwnPassword(new ChangeOwnPasswordCommand(INITIAL_PASSWORD, ADMIN_PASSWORD));
+        SecuredObjectId c1 = registerTestObject(useCase, 9101);
+        SecuredObjectId c2 = registerTestObject(useCase, 9102);
+        SecuredObjectId c1Inspection = registerTestObject(useCase, 9103);
+        SecuredObjectId c9 = SecuredObjectId.of(new TestSecuredObject(9199));
+        RightView inspect = useCase.createRight(new CreateRightCommand("INSPECT"));
+        RightView grantRight = rightNamed(useCase, SecurityAction.PERMISSION_GRANT.rightName());
+        RightView revokeRight = rightNamed(useCase, SecurityAction.PERMISSION_REVOKE.rightName());
+        RightView readRight = rightNamed(useCase, SecurityAction.PERMISSION_READ.rightName());
+        RoleView inspector = useCase.createRole(new CreateRoleCommand("Inspector"));
+        useCase.addRightToRole(new AddRightToRoleCommand(inspector.id(), inspect.authorityId()));
+        RoleView manager = useCase.createRole(new CreateRoleCommand("Manager"));
+        useCase.addRightToRole(new AddRightToRoleCommand(manager.id(), grantRight.authorityId()));
+        useCase.addRightToRole(new AddRightToRoleCommand(manager.id(), revokeRight.authorityId()));
+        useCase.addRightToRole(new AddRightToRoleCommand(manager.id(), inspect.authorityId()));
+        RoleView delegator = useCase.createRole(new CreateRoleCommand("Delegator"));
+        useCase.addRightToRole(new AddRightToRoleCommand(delegator.id(), grantRight.authorityId()));
+        useCase.addRightToRole(new AddRightToRoleCommand(delegator.id(), revokeRight.authorityId()));
+        RoleView observer = useCase.createRole(new CreateRoleCommand("Observer"));
+        UserView maria = useCase.createUser(new CreateUserCommand("maria", USER_PASSWORD));
+        UserView walter = useCase.createUser(new CreateUserCommand("walter", USER_PASSWORD));
+        UserView u1 = useCase.createUser(new CreateUserCommand("u1", USER_PASSWORD));
+        UserView u2 = useCase.createUser(new CreateUserCommand("u2", USER_PASSWORD));
+        SecuredObjectId root = assembly.rootTarget();
+        allowForType(useCase, c1.typeId(), manager.authorityId());
+        allowForType(useCase, c1.typeId(), inspector.authorityId());
+        allowForType(useCase, c2.typeId(), inspector.authorityId());
+        grant(useCase, new GrantPermissionCommand(maria.subjectId(), manager.authorityId(), c1));
+        grant(useCase, new GrantPermissionCommand(walter.subjectId(), delegator.authorityId(), root));
+        grant(useCase, new GrantPermissionCommand(walter.subjectId(), inspector.authorityId(), c1));
+        grant(useCase, new GrantPermissionCommand(walter.subjectId(), inspector.authorityId(), c2));
+        allowForType(useCase, root.typeId(), observer.authorityId());
+        return new DelegationFixture(assembly, useCase, auditEvents, root, c1, c2, c1Inspection, c9,
+                manager, inspector, observer, maria, walter, u1, u2);
+    }
+
+    @Test
+    void targetScopedReadsAreLimitedToTheManagersClientAndHideUnknownSubjects() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        PermissionView clientOnePermission = grant(useCase,
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        grant(useCase, new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c2()));
+        grant(useCase, new GrantPermissionCommand(f.u1().subjectId(), f.observer().authorityId(), f.root()));
+        GroupView readers = useCase.createGroup(new CreateGroupCommand("client-one-readers"));
+        useCase.addMember(new AddMemberCommand(readers.id(), f.maria().subjectId()));
+        RightView readRight = rightNamed(useCase, SecurityAction.PERMISSION_READ.rightName());
+        grant(useCase, new GrantPermissionCommand(readers.subjectId(), readRight.authorityId(), f.c1()));
+        login(useCase, "maria");
+
+        assertTrue(useCase.getUsersWithAuthority(f.inspector().authorityId(), f.c1()).contains(f.u1()));
+        assertFalse(useCase.getUsersWithAuthority(f.inspector().authorityId(), f.c1()).contains(f.u2()));
+        assertThrows(AccessDeniedException.class,
+                () -> useCase.getUsersWithAuthority(f.inspector().authorityId(), f.c2()));
+        assertEquals(clientOnePermission, useCase.getPermission(
+                f.u1().subjectId(), f.inspector().authorityId(), f.c1()).orElseThrow());
+        assertThrows(AccessDeniedException.class,
+                () -> useCase.getPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c2()));
+        List<PermissionView> visiblePermissions = useCase.getPermissions(f.u1().subjectId());
+        assertEquals(List.of(clientOnePermission), visiblePermissions);
+        assertTrue(useCase.getPermission(SubjectId.of(new UserId(999_999)), f.inspector().authorityId(), f.c1())
+                .isEmpty());
+        assertTrue(useCase.getPermissions(SubjectId.of(new UserId(999_999))).isEmpty());
+        assertTrue(useCase.getPermissions(f.maria().subjectId()).stream()
+                .allMatch(permission -> permission.subjectId().equals(f.maria().subjectId())));
+    }
+
+    @Test
+    void targetScopedReadsRequireAtLeastOneReadRightAndKeepSelfAccountReadable() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        login(useCase, "u2");
+
+        assertThrows(AccessDeniedException.class,
+                () -> useCase.getUsersWithAuthority(f.inspector().authorityId(), f.c1()));
+        assertThrows(AccessDeniedException.class,
+                () -> useCase.getPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        assertThrows(AccessDeniedException.class, () -> useCase.getPermissions(f.u1().subjectId()));
+        assertTrue(useCase.getPermissions(f.u2().subjectId()).isEmpty());
+    }
+
+    @Test
+    void targetScopedReadCannotRevealWhetherAnUnpermittedTargetExists() {
+        DelegationFixture f = delegationFixture();
+        login(f.useCase(), "maria");
+
+        assertThrows(AccessDeniedException.class,
+                () -> f.useCase().getUsersWithAuthority(f.inspector().authorityId(), f.c9()));
+        assertThrows(AccessDeniedException.class,
+                () -> f.useCase().getPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c9()));
+    }
+
+    private static long countPermissionAuditEvents(InMemoryAuditEventStore events, SecurityAction action) {
+        return events.events().stream()
+                .filter(event -> action.name().equals(event.action()) && event.outcome() == AuditEvent.Outcome.SUCCESS)
+                .count();
+    }
+
+    private static SecuredObjectId registerTestObject(SecurityUseCase useCase, long id) {
+        TestSecuredObject object = new TestSecuredObject(id);
+        SecuredObjectId objectId = SecuredObjectId.of(object);
+        TEST_BUSINESS_OBJECTS.put(objectId, object);
+        useCase.registerSecuredObject(new RegisterSecuredObjectCommand(object));
+        return objectId;
+    }
+
+    private static void login(SecurityUseCase useCase, String username) {
+        useCase.login(new LoginCommand(username, USER_PASSWORD));
+    }
+
+    private static void loginAdmin(SecurityUseCase useCase) {
+        useCase.login(new LoginCommand(SecurityDefaults.ADMIN_USERNAME, ADMIN_PASSWORD));
+    }
+
+    private static void allowForType(SecurityUseCase useCase, String typeId, AuthorityId authorityId) {
+        java.util.Set<AuthorityId> authorityIds = new java.util.LinkedHashSet<>(useCase
+                .getAllowedAuthorities(typeId).stream()
+                .map(de.oopexpert.security.ports.inbound.view.AllowedAuthorityView::authorityId)
+                .toList());
+        authorityIds.add(authorityId);
+        useCase.setAllowedAuthorities(
+                new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(typeId, authorityIds));
+    }
+
+    /** Rolle mit einem Einzelrecht, das weder Maria noch Walter besitzen. */
+    private static RoleView specialRole(SecurityUseCase useCase) {
+        RightView special = useCase.createRight(new CreateRightCommand("SPECIAL"));
+        RoleView role = useCase.createRole(new CreateRoleCommand("Special"));
+        useCase.addRightToRole(new AddRightToRoleCommand(role.id(), special.authorityId()));
+        return role;
+    }
+
+    private static PermissionView administratorPermissionOfSeedAdmin(SecurityUseCase useCase) {
+        UserView admin = userNamed(useCase, SecurityDefaults.ADMIN_USERNAME);
+        AuthorityId adminRole = useCase.getRolesAsMap().get(SecurityDefaults.ADMIN_ROLE_NAME).authorityId();
+        return useCase.getPermissions(admin.subjectId()).stream()
+                .filter(permission -> permission.authorityId().equals(adminRole))
+                .findFirst()
+                .orElseThrow();
+    }
 
     private static SecurityAssembly fastAssembly() {
         return SecurityAssembly.create(SecurityConfig.defaults()
@@ -1007,6 +1556,135 @@ class SecurityIntegrationTest {
                 .findFirst()
                 .orElseThrow();
         useCase.revokePermission(permission.id());
+    }
+
+    @Test
+    void managerGrantCeilingAllowsInspectorButBlocksManagerAndManagerRevoke() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of(f.inspector().authorityId())));
+        PermissionView managerPermission = useCase.grantPermission(
+                new GrantPermissionCommand(f.u2().subjectId(), f.manager().authorityId(), f.c1()));
+        login(useCase, "maria");
+
+        PermissionView inspectorPermission = useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u2().subjectId(), f.manager().authorityId(), f.c1())));
+        PermissionView mariaManagerPermission = useCase.getPermissions(f.maria().subjectId()).stream()
+                .filter(permission -> permission.authorityId().equals(f.manager().authorityId()))
+                .findFirst().orElseThrow();
+        assertThrows(PrivilegeEscalationException.class,
+                () -> useCase.revokePermission(mariaManagerPermission.id()));
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.revokePermission(managerPermission.id()));
+        useCase.revokePermission(inspectorPermission.id());
+
+        loginAdmin(useCase);
+        assertFalse(useCase.hasPermission(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        assertTrue(useCase.hasPermission(f.u2().subjectId(), f.manager().authorityId(), f.c1()));
+    }
+
+    @Test
+    void grantableAuthoritiesConfigurationCanBeReadReplacedClearedAndEmptySetBlocks() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of(f.inspector().authorityId())));
+        assertEquals(List.of(f.inspector().authorityId()), useCase.getGrantableAuthorities(f.c1().typeId()).stream()
+                .filter(view -> view.holderRoleId().equals(f.manager().id()))
+                .findFirst().orElseThrow().authorities().stream()
+                .map(de.oopexpert.security.ports.inbound.view.AllowedAuthorityView::authorityId).toList());
+        RightView auditor = useCase.createRight(new CreateRightCommand("AUDIT"));
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of(auditor.authorityId())));
+        assertEquals(List.of(auditor.authorityId()), useCase.getGrantableAuthorities(f.c1().typeId()).stream()
+                .filter(view -> view.holderRoleId().equals(f.manager().id())).findFirst().orElseThrow()
+                .authorities().stream().map(de.oopexpert.security.ports.inbound.view.AllowedAuthorityView::authorityId).toList());
+        PermissionView inspectorPermission = grant(useCase,
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1()));
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of()));
+        login(useCase, "maria");
+
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c1())));
+        assertThrows(PrivilegeEscalationException.class, () -> useCase.revokePermission(inspectorPermission.id()));
+
+        loginAdmin(useCase);
+        useCase.clearGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId()));
+        assertTrue(useCase.getGrantableAuthorities(f.c1().typeId()).stream()
+                .noneMatch(view -> view.holderRoleId().equals(f.manager().id())));
+    }
+
+    @Test
+    void grantableAuthoritiesAreRootAdministratorOnlyAndDoNotEnableRoleManagement() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of()));
+        RightView grantRight = rightNamed(useCase, SecurityAction.PERMISSION_GRANT.rightName());
+        PermissionView walterInspectorPermission = grant(useCase,
+                new GrantPermissionCommand(f.u2().subjectId(), f.inspector().authorityId(), f.c1()));
+        login(useCase, "maria");
+
+        assertThrows(AccessDeniedException.class, () -> useCase.getGrantableAuthorities(f.c1().typeId()));
+        assertThrows(AccessDeniedException.class, () -> useCase.setGrantableAuthorities(
+                new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                        f.manager().id(), f.c1().typeId(), java.util.Set.of())));
+        assertThrows(AccessDeniedException.class, () -> useCase.clearGrantableAuthorities(
+                new de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand(
+                        f.manager().id(), f.c1().typeId())));
+        assertThrows(AccessDeniedException.class, () -> useCase.removeRightFromRole(
+                new de.oopexpert.security.ports.inbound.command.RemoveRightFromRoleCommand(
+                        f.manager().id(), grantRight.authorityId())));
+
+        login(useCase, "walter");
+        assertThrows(AccessDeniedException.class, () -> useCase.getGrantableAuthorities(f.c1().typeId()));
+        assertThrows(AccessDeniedException.class, () -> useCase.setGrantableAuthorities(
+                new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                        f.manager().id(), f.c1().typeId(), java.util.Set.of())));
+        assertDoesNotThrow(() -> useCase.revokePermission(walterInspectorPermission.id()));
+        loginAdmin(useCase);
+        PermissionView adminGrant = useCase.grantPermission(
+                new GrantPermissionCommand(f.u2().subjectId(), f.inspector().authorityId(), f.c1()));
+        assertDoesNotThrow(() -> useCase.revokePermission(adminGrant.id()));
+    }
+
+    @Test
+    void grantableAuthoritiesConfigurationValidatesInputsAndFiltersDeletedAuthorities() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        assertThrows(DomainInvariantException.class, () -> useCase.setGrantableAuthorities(
+                new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                        f.manager().id(), " ", java.util.Set.of())));
+        assertThrows(NotFoundException.class, () -> useCase.setGrantableAuthorities(
+                new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                        new de.oopexpert.security.domain.model.ids.RoleId(99_999), f.c1().typeId(), java.util.Set.of())));
+        assertThrows(NotFoundException.class, () -> useCase.setGrantableAuthorities(
+                new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                        f.manager().id(), f.c1().typeId(), java.util.Set.of(new AuthorityId(
+                                de.oopexpert.security.domain.model.ids.AuthorityType.RIGHT, 99_999)))));
+        useCase.setGrantableAuthorities(new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(
+                f.manager().id(), f.c1().typeId(), java.util.Set.of(f.inspector().authorityId())));
+        useCase.deleteRole(new DeleteRoleCommand(f.inspector().id()));
+
+        assertTrue(useCase.getGrantableAuthorities(f.c1().typeId()).stream()
+                .filter(view -> view.holderRoleId().equals(f.manager().id())).findFirst().orElseThrow()
+                .authorities().isEmpty());
+    }
+
+    @Test
+    void managerWithoutCeilingKeepsExistingGrantBehaviorAndCannotGrantInOtherTenant() {
+        DelegationFixture f = delegationFixture();
+        SecurityUseCase useCase = f.useCase();
+        login(useCase, "maria");
+
+        assertDoesNotThrow(() -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.manager().authorityId(), f.c1())));
+        assertThrows(AccessDeniedException.class, () -> useCase.grantPermission(
+                new GrantPermissionCommand(f.u1().subjectId(), f.inspector().authorityId(), f.c2())));
     }
 
     private static PermissionView grant(SecurityUseCase useCase, GrantPermissionCommand command) {

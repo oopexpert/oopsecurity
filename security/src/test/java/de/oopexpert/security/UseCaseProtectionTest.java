@@ -119,6 +119,12 @@ class UseCaseProtectionTest {
         if (type == de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand.class) {
             return new de.oopexpert.security.ports.inbound.command.SetAllowedAuthoritiesCommand(null, null);
         }
+        if (type == de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand.class) {
+            return new de.oopexpert.security.ports.inbound.command.SetGrantableAuthoritiesCommand(null, null, null);
+        }
+        if (type == de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand.class) {
+            return new de.oopexpert.security.ports.inbound.command.ClearGrantableAuthoritiesCommand(null, null);
+        }
         if (type == String.class) {
             return SecuritySystem.class.getName();
         }

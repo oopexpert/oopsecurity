@@ -35,23 +35,26 @@ public final class SystemLoggerAudit implements AuditPort, de.oopexpert.security
     public void publish(AuditEvent event) {
         Objects.requireNonNull(event, "event must not be null");
         if (jsonOutput != null) {
+            String details = event.details().isEmpty() ? "" : ",\"details\":" + jsonString(event.details());
             jsonOutput.println("{\"type\":\"audit\",\"timestamp\":" + event.timestamp()
                     + ",\"principal\":" + jsonString(clean(event.principal()))
                     + ",\"action\":" + jsonString(event.action())
                     + ",\"target\":" + jsonString(clean(event.target()))
-                    + ",\"outcome\":" + jsonString(event.outcome().name()) + "}");
+                    + ",\"outcome\":" + jsonString(event.outcome().name()) + details + "}");
             return;
         }
         System.Logger.Level level = switch (event.outcome()) {
             case ALLOWED, SUCCESS -> System.Logger.Level.INFO;
             case DENIED, FAILURE -> System.Logger.Level.WARNING;
         };
-        logger.log(level, "audit timestamp={0} principal={1} action={2} target={3} outcome={4}",
+        String detailSuffix = event.details().isEmpty() ? "" : " details={5}";
+        logger.log(level, "audit timestamp={0} principal={1} action={2} target={3} outcome={4}" + detailSuffix,
                 String.valueOf(event.timestamp()),
                 clean(event.principal()),
                 event.action(),
                 clean(event.target()),
-                event.outcome());
+                event.outcome(),
+                clean(event.details()));
     }
 
     @Override
