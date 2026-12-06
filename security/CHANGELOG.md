@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/oopexpert/oopsecurity/compare/security-v1.0.0...security-v1.1.0) (2026-12-06)
+
+
+### Features
+
+* **security:** target-scoped permission delegation with grant ceiling ([35b49dc](https://github.com/oopexpert/oopsecurity/commit/35b49dc882a9355e1e745b24bad994d38c4b6129))
+* **security:** target-scoped permission delegation with grant ceiling ([bbdc2f0](https://github.com/oopexpert/oopsecurity/commit/bbdc2f06cae872ead158cdbc739ec8eeff8c6c6b))
+
 ## [1.0.0](https://github.com/oopexpert/oopsecurity/compare/v0.0.1...v1.0.0) (2026-10-31)
 
 
